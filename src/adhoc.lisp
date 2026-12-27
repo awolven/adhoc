@@ -1443,16 +1443,18 @@
 	      maybe-basket)))))
 
 (defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
-  (let ((location (slot-definition-location eslotd)))
-    (let ((maybe-basket (standard-instance-access-compat instance location)))
-      (if (eq +slot-unbound+ maybe-basket)
-	  (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-	    (let ((maybe-basket (standard-instance-access-compat instance location)))
-	      (if (eq +slot-unbound+ maybe-basket)
-		  (setf (standard-instance-access instance location)
-			(allocate-basket))
-		  maybe-basket)))
-	  maybe-basket))))
+  (let* ((slot-name (slot-definition-name eslotd))
+	 (actual-eslotd (get-slot-definition (class-of instance) slot-name))
+	 (location (slot-definition-location actual-eslotd))
+	 (maybe-basket (standard-instance-access-compat instance location)))
+    (if (eq +slot-unbound+ maybe-basket)
+	(bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
+	  (let ((maybe-basket (standard-instance-access-compat instance location)))
+	    (if (eq +slot-unbound+ maybe-basket)
+		(setf (standard-instance-access instance location)
+		      (allocate-basket))
+		maybe-basket)))
+	maybe-basket)))
 
 (defmethod aggregate-class ((slotd table-aggregate-component-definition-mixin))
   (load-time-value (find-class 'table-aggregate)))
@@ -2197,8 +2199,9 @@
 			 
 		(loop for object in graphically-invalidated
 		      do (adhoc-scene-graph::rm-erase-node-recursively object)
-		      unless (suppressed? object)
-			do (adhoc-scene-graph::rm-draw-node-recursively object)))
+			 (if (suppressed? object)
+			     (warn "~S is suppressed" object)
+			     (adhoc-scene-graph::rm-draw-node-recursively object))))
   (values))
   
 
@@ -2856,31 +2859,32 @@
     ((instance adhoc-mixin) added-slots discarded-slots property-list &rest initargs)
   (declare (ignore initargs))
   (labels ((unbind-dependent (object new-slotd old-slotd)
-	     (let* ((location (slot-definition-location new-slotd))
-		    (maybe-basket (cond ((typep (class-of object) 'funcallable-standard-class)
-					 (funcallable-standard-instance-access object location))
-					(t (standard-instance-access-compat object location)))))
-	       (unless (eq maybe-basket +slot-unbound+)
-		 ;; preserve values of :set settable slots which are still settable-slots.
-		 (unless (and (typep new-slotd 'settable-slot-definition-mixin)
-			      (eq :set (basket-status maybe-basket)))
-		   (cond ((typep (class-of object) 'funcallable-standard-class)
-			  (setf (funcallable-standard-instance-access object location) +slot-unbound+))
-			 (t (setf (standard-instance-access-compat object location) +slot-unbound+)))
-		   (let ((dependents (dependents maybe-basket)))
-		     (when (and (slot-boundp maybe-basket 'value)
-				(typep old-slotd 'component-definition-mixin))
-		       (scan-erase-object (slot-value maybe-basket 'value)))
-		     (setf (dependents maybe-basket) nil)
-		     (loop for dependent in dependents
-			   do (destructuring-bind (object old-slotd indices) dependent
-				(let* ((slot-name (slot-definition-name old-slotd))
-				       (new-slotd (get-slot-definition
-						   (class-of object) slot-name)))
-				  (when new-slotd
-				    (if indices
-					(unbind-aggregate-member object indices)
-					(unbind-dependent object new-slotd old-slotd)))))))))))
+	     (let ((location (slot-definition-location new-slotd)))
+	       (when location
+		 (let ((maybe-basket (cond ((typep (class-of object) 'funcallable-standard-class)
+					    (funcallable-standard-instance-access object location))
+					   (t (standard-instance-access-compat object location)))))
+		   (unless (eq maybe-basket +slot-unbound+)
+		     ;; preserve values of :set settable slots which are still settable-slots.
+		     (unless (and (typep new-slotd 'settable-slot-definition-mixin)
+				  (eq :set (basket-status maybe-basket)))
+		       (cond ((typep (class-of object) 'funcallable-standard-class)
+			      (setf (funcallable-standard-instance-access object location) +slot-unbound+))
+			     (t (setf (standard-instance-access-compat object location) +slot-unbound+)))
+		       (let ((dependents (dependents maybe-basket)))
+			 (when (and (slot-boundp maybe-basket 'value)
+				    (typep old-slotd 'component-definition-mixin))
+			   (scan-erase-object (slot-value maybe-basket 'value)))
+			 (setf (dependents maybe-basket) nil)
+			 (loop for dependent in dependents
+			       do (destructuring-bind (object old-slotd indices) dependent
+				    (let* ((slot-name (slot-definition-name old-slotd))
+					   (new-slotd (get-slot-definition
+						       (class-of object) slot-name)))
+				      (when new-slotd
+					(if indices
+					    (unbind-aggregate-member object indices)
+					    (unbind-dependent object new-slotd old-slotd)))))))))))))
 	   
 	   (unbind-aggregate-member (aggregate indices)
 	     (assert (typep aggregate 'aggregate-mixin))
