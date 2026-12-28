@@ -2193,14 +2193,11 @@
 					     (ancestors object))))
 				 just-retransform))
 
-		(let* ((scene (slot-value (slot-value redraw 'root) 'krma::scene))
-		       (table (gfx::display-record-table scene)))
-			 
-		  (loop for object in graphically-dead
-			do (let* ((old-dr (gethash object table)))
-			     (when old-dr
-			       (gfx::scene-erase scene old-dr))))
+		(let* ((scene (slot-value (slot-value redraw 'root) 'krma::scene)))
 		  
+		  (loop for object in graphically-dead
+			do (gfx::scene-erase scene object))
+		
 		  (loop for object in just-retransform
 			unless (suppressed? object)
 			  do (adhoc-scene-graph::rm-retransform-node object))
@@ -3123,10 +3120,7 @@
 	(process-remaining-dependencies))
 
       (when original-krma-scene-object
-	(let* ((table (gfx::display-record-table original-krma-scene-object))
-	       (dr (gethash instance table)))
-	  (when dr
-	    (gfx::scene-erase original-krma-scene-object dr))))
+	(gfx::scene-erase original-krma-scene-object instance))
 
       (adhoc-scene-graph::maybe-refresh-rm-graphics-from-root-in-new-thread instance)
 
