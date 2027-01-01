@@ -3117,10 +3117,10 @@
 		   
 	;; next, any remaining dependencies in the slot-vector are processed
 	;; leaving the instance in an almost virgin state (except set settable slots)
-	(process-remaining-dependencies))
+	(process-remaining-dependencies)
 
-      (when original-krma-scene-object
-	(gfx::scene-erase original-krma-scene-object instance))
+	(when original-krma-scene-object
+	  (gfx::scene-erase original-krma-scene-object instance)))
 
       (adhoc-scene-graph::maybe-refresh-rm-graphics-from-root-in-new-thread instance)
 
