@@ -4,6 +4,22 @@
 
 (in-package :adhoc)
 
+(unless (fboundp 'gfx::scene-erase)
+  (defun gfx::scene-erase (scene object)
+    (declare (ignore scene object))
+    (values)))
+
+(unless (fboundp 'gfx::scene-update)
+  (defun gfx::scene-update (scene object)
+    (declare (ignore scene object))
+    (values)))
+
+(unless (find-class 'gfx::krma-obj-gfx-scene-mixin nil)
+  (defclass gfx::krma-obj-gfx-scene-mixin () ()))
+
+
+
+
 (defvar self nil)
 
 (define-symbol-macro +slot-unbound+
@@ -2861,6 +2877,7 @@
   (declare (ignore initargs))
   (let ((original-krma-scene-object nil))
     (labels ((unbind-dependent (object new-slotd old-slotd)
+	       (declare (ignore old-slotd))
 	       (let ((location (slot-definition-location new-slotd)))
 		 (when location
 		   (let ((maybe-basket (cond ((typep (class-of object) 'funcallable-standard-class)
@@ -3132,6 +3149,7 @@
   (:method (self)
     (values)))
 
+#+NIL
 (defun scan-erase-object (instance &optional done-list)
   ;; erases a tree of objects ungeneratively without disturbing anything else.
   (when (typep instance 'adhoc-scene-graph::node-mixin)
