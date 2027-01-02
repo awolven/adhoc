@@ -75,4 +75,5 @@
 	   
 (adhoc:defpackage :adhoc-scene-graph)
 
+(uiop/utility::ensure-package "KRMA")
 (uiop/utility::ensure-package "KRMA-OBJ-GFX" :nicknames (list "GFX"))

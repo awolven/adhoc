@@ -4,6 +4,7 @@
 
 (in-package :adhoc)
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
 (unless (fboundp 'gfx::scene-erase)
   (defun gfx::scene-erase (scene object)
     (declare (ignore scene object))
@@ -16,7 +17,7 @@
 
 (unless (find-class 'gfx::krma-obj-gfx-scene-mixin nil)
   (defclass gfx::krma-obj-gfx-scene-mixin () ()))
-
+)
 
 
 
@@ -1439,11 +1440,51 @@
     (setf (slot-value b 'dependents) nil)
     (setf (slot-value b 'status) nil)
     b))
-  
+
+#+sbcl
+(defmacro ensure-basket-at-place (place)
+  (let ((existing (gensym "EXISTING"))
+        (candidate (gensym "CANDIDATE"))
+        (previous (gensym "PREVIOUS")))
+    `(let ((,existing ,place))
+       (if (eq ,existing +slot-unbound+)
+           (let* ((,candidate (allocate-basket))
+                  (,previous
+                    (sb-ext:cas ,place
+                                +slot-unbound+
+                                ,candidate)))
+             (if (eq ,previous +slot-unbound+)
+                 ,candidate
+                 ,previous))
+           (sb-thread:barrier (:memory)
+             ,existing)))))
 
 ;; slot basket is like slot-value except it returns the basket instead of the value
 ;; used in the constraint solver or for debugging purposes
 
+(defmethod slot-basket (instance (slot-name symbol))
+  (let* ((class (class-of instance))
+         (location (gethash slot-name (slot-locations class))))
+    (if (null location)
+        (slot-missing class instance slot-name 'slot-value)
+        #+sbcl
+        (ensure-basket-at-place
+          (sb-mop:standard-instance-access instance location))
+        #-sbcl
+        (let ((maybe-basket
+                (standard-instance-access-compat instance location)))
+          (if (eq +slot-unbound+ maybe-basket)
+              (bt:with-recursive-lock-held
+                  ((slot-value instance 'inst-lock))
+                (let ((maybe-basket
+                        (standard-instance-access-compat instance location)))
+                  (if (eq +slot-unbound+ maybe-basket)
+                      (setf (standard-instance-access instance location)
+                            (allocate-basket))
+                      maybe-basket)))
+              maybe-basket)))))
+
+#+NOMORE
 (defmethod slot-basket (instance (slot-name symbol))
   (let* ((class (class-of instance))
 	 (location (gethash slot-name (slot-locations class))))
@@ -1460,6 +1501,36 @@
 		      maybe-basket)))
 	      maybe-basket)))))
 
+(defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
+  (let* ((slot-name (slot-definition-name eslotd))
+	 (class (class-of instance))
+         (location (gethash slot-name (slot-locations class))))
+
+    (if (null location)
+      (slot-missing class instance slot-name 'slot-value)
+
+      #+sbcl
+      (ensure-basket-at-place
+       (sb-mop:standard-instance-access instance location))
+
+      #-sbcl
+      (let ((maybe-basket
+              (standard-instance-access-compat
+               instance location)))
+	(if (eq +slot-unbound+ maybe-basket)
+            (bt:with-recursive-lock-held
+		((slot-value instance 'inst-lock))
+              (let ((maybe-basket
+                      (standard-instance-access-compat
+                       instance location)))
+		(if (eq +slot-unbound+ maybe-basket)
+                    (setf (standard-instance-access
+                           instance location)
+                          (allocate-basket))
+                    maybe-basket)))
+            maybe-basket)))))
+
+#+NOMORE
 (defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
   (let* ((slot-name (slot-definition-name eslotd))
 	 (actual-eslotd (get-slot-definition (class-of instance) slot-name))
@@ -3142,6 +3213,26 @@
       (adhoc-scene-graph::maybe-refresh-rm-graphics-from-root-in-new-thread instance)
 
       (values))))
+
+#+sbcl
+(defmethod update-instance-for-different-class :before ((previous adhoc-mixin) (current adhoc-mixin)
+							&rest initargs)
+  (declare (ignore initargs))
+  (let ((previous-class (class-of previous))
+        (current-class (class-of current)))
+    (dolist (slotd (class-slots current-class))
+      (when (and (typep slotd 'basic-attribute-definition-mixin)
+                 (eq (slot-definition-allocation slotd) :instance))
+        (let ((previous-slotd
+                (get-slot-definition
+                  previous-class
+                  (slot-definition-name slotd))))
+          (when (and previous-slotd
+                     (typep previous-slotd 'uncached-attribute-mixin))
+            (setf (standard-instance-access
+                    current
+                    (slot-definition-location slotd))
+                  +slot-unbound+)))))))
 
 
 

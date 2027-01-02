@@ -739,3 +739,132 @@
                     (if (oddp index)
                         'odd-class
                         'even-class)))))
+;; Concurrent basket allocation.
+
+(defobject concurrency-test-object ()
+  :inputs
+  ((x 10)
+   (y 20))
+  :attributes
+  ((product (* (the x) (the y)))
+   (result (* 2 (the product)))))
+
+(5am:test basket-allocation-1
+  ()
+  (let* ((instance (make-instance 'concurrency-test-object))
+         (slotd (adhoc::get-slot-definition (class-of instance) 'product))
+         (basket (adhoc::slot-basket instance slotd)))
+    (5am:is (typep basket 'adhoc::basket))
+    (5am:is (not (slot-boundp basket 'adhoc::value)))
+    (5am:is (null (adhoc::dependents basket)))
+    (5am:is (null (adhoc::basket-status basket)))
+    (5am:is (eq basket (adhoc::slot-basket instance 'product)))
+    (5am:is (eq basket (adhoc::slot-basket instance slotd)))
+    (5am:is (= 200 (send instance product)))
+    (5am:is (= 200 (adhoc::basket-value basket)))))
+
+(5am:test basket-invalidation-1
+  ()
+  (let* ((instance (make-instance 'concurrency-test-object))
+         (product-basket (adhoc::slot-basket instance 'product))
+         (result-basket (adhoc::slot-basket instance 'result)))
+    (5am:is (= 400 (send instance result)))
+    (5am:is (slot-boundp product-basket 'adhoc::value))
+    (5am:is (slot-boundp result-basket 'adhoc::value))
+    (setf (slot-value instance 'x) 15)
+    (5am:is (not (slot-boundp product-basket 'adhoc::value)))
+    (5am:is (not (slot-boundp result-basket 'adhoc::value)))
+    (5am:is (= 300 (send instance product)))
+    (5am:is (= 600 (send instance result)))
+    (5am:is (eq product-basket (adhoc::slot-basket instance 'product)))
+    (5am:is (eq result-basket (adhoc::slot-basket instance 'result)))))
+
+#+(and sbcl sb-thread)
+(defun test-concurrent-basket-allocation (&key (thread-count 8) (iterations 100))
+  (check-type thread-count (integer 2 *))
+  (check-type iterations (integer 1 *))
+  (dotimes (iteration iterations)
+    (let* ((instance (make-instance 'concurrency-test-object))
+           (class (class-of instance))
+           (slotd (adhoc::get-slot-definition class 'product))
+           (location (gethash 'product (adhoc::slot-locations class)))
+           (ready (sb-thread:make-semaphore))
+           (start (sb-thread:make-semaphore)))
+      (assert (eq adhoc::+slot-unbound+
+                  (sb-mop:standard-instance-access instance location)))
+      (let* ((threads
+               (loop for i below thread-count
+                     collect
+                     (let ((slot (if (evenp i) 'product slotd)))
+                       (sb-thread:make-thread
+                        (lambda ()
+                          (sb-thread:signal-semaphore ready)
+                          (sb-thread:wait-on-semaphore start)
+                          (handler-case (adhoc::slot-basket instance slot)
+                            (error (condition) condition)))))))
+             (ready-p
+               (unwind-protect
+                    (sb-thread:wait-on-semaphore ready
+                                                :n thread-count :timeout 10)
+                 (sb-thread:signal-semaphore start thread-count)))
+             (baskets
+               (loop for thread in threads
+                     collect (sb-thread:join-thread thread :timeout 10)))
+             (basket (first baskets)))
+        (assert ready-p () "Workers did not reach the start barrier.")
+        (dolist (result baskets)
+          (when (typep result 'error)
+            (error result)))
+        (assert (typep basket 'adhoc::basket))
+        (assert (every (lambda (other) (eq basket other)) baskets)
+                () "Different baskets returned in iteration ~D." iteration)
+        (assert (eq basket
+                    (sb-mop:standard-instance-access instance location)))
+        (assert (not (slot-boundp basket 'adhoc::value)))
+        (assert (null (adhoc::dependents basket)))
+        (assert (null (adhoc::basket-status basket)))
+        (assert (= 200 (send instance product))))))
+  t)
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-basket-allocation-1
+  ()
+  (5am:is (test-concurrent-basket-allocation)))
+
+#+(and sbcl sb-thread)
+(defun basket-allocation-without-inst-lock (by-name-p)
+  (let* ((instance (make-instance 'concurrency-test-object))
+         (class (class-of instance))
+         (location (gethash 'product (adhoc::slot-locations class)))
+         (slot (if by-name-p
+                   'product
+                   (adhoc::get-slot-definition class 'product)))
+         (finished (sb-thread:make-semaphore))
+         (thread nil)
+         (completed-p nil))
+    (assert (eq adhoc::+slot-unbound+
+                (sb-mop:standard-instance-access instance location)))
+    (bt:with-recursive-lock-held ((slot-value instance 'adhoc::inst-lock))
+      (setf thread
+            (sb-thread:make-thread
+             (lambda ()
+               (unwind-protect
+                    (handler-case (adhoc::slot-basket instance slot)
+                      (error (condition) condition))
+                 (sb-thread:signal-semaphore finished)))))
+      (setf completed-p
+            (sb-thread:wait-on-semaphore finished :timeout 5)))
+    ;; Join after releasing INST-LOCK, including when the test times out.
+    (let ((basket (sb-thread:join-thread thread :timeout 10)))
+      (when (typep basket 'error)
+        (error basket))
+      (and completed-p
+           (typep basket 'adhoc::basket)
+           (eq basket
+               (sb-mop:standard-instance-access instance location))))))
+
+#+(and sbcl sb-thread)
+(5am:test basket-allocation-without-inst-lock-1
+  ()
+  (5am:is (basket-allocation-without-inst-lock t))
+  (5am:is (basket-allocation-without-inst-lock nil)))
