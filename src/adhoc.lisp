@@ -1840,6 +1840,31 @@
 		 (funcall (size-function slotd) instance))
 	       :initial-element +slot-unbound+))))
     aggregate))
+
+(defun ensure-aggregate-storage (aggregate)
+  (declare (type aggregate-mixin aggregate))
+
+  (bt:with-recursive-lock-held
+      ((slot-value aggregate 'root-lock))
+
+    (let* ((instance (superior aggregate))
+
+           (slot-name
+             (slot-definition-name (component-definition aggregate))))
+
+      ;; Resolve the current layout of the superior and
+      ;; verify that this aggregate is still installed.
+
+      (unless (eq aggregate
+                  (find-existing-dependent-basket instance slot-name nil))
+
+        (error "Aggregate ~S is no longer installed in its superior."
+               aggregate))
+
+      ;; Use ordinary CLOS slot access to initialize
+      ;; aggregate storage and capture dependencies.
+
+      (slot-value instance slot-name))))
   
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd input-definition-mixin))
@@ -2399,32 +2424,36 @@
 
 
 (defmethod get-object-children ((object adhoc-mixin))
-  (let ((class (class-of object)))
+  (bt:with-recursive-lock-held
+      ((slot-value object 'root-lock))
 
-    (capture-class-dependent class)
+    (let ((class (class-of object)))
 
-    (loop for eslotd in (component-eslotds class)
-          append
-          (let ((c (slot-value-using-class
-                    class object eslotd)))
-            (if (typep c 'aggregate-mixin)
-                (send c list-elements)
-                (list c))))))
+      (capture-class-dependent class)
 
+      (loop for eslotd in (component-eslotds class)
+            append
+            (let ((c (slot-value object (slot-definition-name eslotd))))
 
+              (if (typep c 'aggregate-mixin)
+                  (send c list-elements)
+                  (list c)))))))
 
 (defmethod get-hidden-children ((object adhoc-mixin))
-  (let ((class (class-of object)))
+  (bt:with-recursive-lock-held
+      ((slot-value object 'root-lock))
 
-    (capture-class-dependent class)
+    (let ((class (class-of object)))
 
-    (loop for eslotd in (hidden-component-eslotds class)
-          append
-          (let ((c (slot-value-using-class
-                    class object eslotd)))
-            (if (typep c 'aggregate-mixin)
-                (send c list-elements)
-                (list c))))))
+      (capture-class-dependent class)
+
+      (loop for eslotd in (hidden-component-eslotds class)
+            append
+            (let ((c (slot-value object (slot-definition-name eslotd))))
+
+              (if (typep c 'aggregate-mixin)
+                  (send c list-elements)
+                  (list c)))))))
 
 
 		    
@@ -3314,22 +3343,29 @@
 	       (list :name 'list-elements
 		     :slot-class :ordinary-attribute
 		     :function
-		     (named-lambda (:attribute
-				    (list-elements array-aggregate))
+		     (named-lambda
+			 (:attribute (list-elements array-aggregate))
 			 (next-emfun aggregate)
+
 		       (declare (ignore next-emfun))
 		       (declare (type array-aggregate aggregate))
-		       (let ((instance (superior aggregate)))
-			 (ensure-slot-value (class-of instance) instance (component-definition aggregate)))
+
+		       (ensure-aggregate-storage aggregate)
+
 		       (labels ((list-rank (dims &rest indices)
 				  (when dims
 				    (let ((dim (car dims)))
 				      (loop for i from 0 below dim
-					    append (if (null (cdr dims))
-						       (list (apply aggregate (cons i indices)))
-						       (apply #'list-rank (cdr dims) i indices)))))))
+					    append
+					    (if (null (cdr dims))
+						(list (apply aggregate (cons i indices)))
+						(apply #'list-rank (cdr dims) i indices)))))))
+
 			 (let* ((%size (send aggregate size))
-                                (dims (if (consp %size) %size (list %size))))
+				(dims (if (consp %size)
+					  %size
+					  (list %size))))
+
 			   (list-rank (reverse dims)))))
 		     :body '((labels ((list-rank (dims &rest indices)
 					(when dims
@@ -3357,13 +3393,15 @@
 	       (list :name 'list-elements
 		     :slot-class :ordinary-attribute
 		     :function
-		     (named-lambda (:attribute
-				    (list-elements table-aggregate))
+		     (named-lambda
+			 (:attribute (list-elements table-aggregate))
 			 (next-emfun aggregate)
+
 		       (declare (ignore next-emfun))
 		       (declare (type table-aggregate aggregate))
-		       (let ((instance (superior aggregate)))
-			 (ensure-slot-value (class-of instance) instance (component-definition aggregate)))
+
+		       (ensure-aggregate-storage aggregate)
+
 		       (loop for indices in (send aggregate indices)
 			     collect (apply #'aggregate-lookup aggregate indices)))
 		     :body '((loop for indices in (send aggregate indices)

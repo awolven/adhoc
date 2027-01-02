@@ -2785,3 +2785,197 @@
                 (gethash
                  instance
                  (adhoc::class-dependents class))))))))
+
+(defvar *children-layout-update-count* 0)
+
+#+sbcl
+(5am:test empty-children-instance-update-1
+  ()
+
+  (defobject empty-children-instance-update-example ())
+
+  (let ((instance
+          (make-instance
+           'empty-children-instance-update-example))
+
+        (*children-layout-update-count* 0))
+
+    (defobject empty-children-instance-update-example ()
+      :slots
+      ((added-slot
+        :initform
+        (incf *children-layout-update-count*))))
+
+    (5am:is
+     (= 0 *children-layout-update-count*))
+
+    ;; There are no components to access, but enumeration
+    ;; must nevertheless update the instance.
+
+    (5am:is
+     (null (get-object-children instance)))
+
+    (5am:is
+     (= 1 *children-layout-update-count*))
+
+    ;; Repeat the experiment for hidden children.
+
+    (defobject empty-children-instance-update-example ()
+      :slots
+      ((added-slot
+        :initform
+        (incf *children-layout-update-count*))
+       (another-added-slot
+        :initform
+        (incf *children-layout-update-count*))))
+
+    (5am:is
+     (= 1 *children-layout-update-count*))
+
+    (5am:is
+     (null (adhoc::get-hidden-children instance)))
+
+    (5am:is
+     (= 2 *children-layout-update-count*))))
+
+(5am:test array-aggregate-storage-reinitialization-1
+  ()
+
+  (defobject array-storage-reinitialization-leaf ())
+
+  (defobject array-storage-reinitialization-example ()
+    :inputs
+    ((member-count 2))
+    :components
+    ((members
+      :type 'array-storage-reinitialization-leaf
+      :aggregate (:size (the member-count)))))
+
+  (let* ((instance
+           (make-instance
+            'array-storage-reinitialization-example))
+
+         (aggregate
+           (send instance members)))
+
+    (5am:is
+     (= 2 (length (send aggregate list-elements))))
+
+    (setf (slot-value instance 'member-count) 4)
+
+    ;; Aggregate storage has been invalidated.
+
+    (5am:is
+     (not (slot-boundp aggregate 'adhoc::value)))
+
+    ;; Access LIST-ELEMENTS without first accessing
+    ;; the aggregate through its superior.
+
+    (5am:is
+     (= 4 (length (send aggregate list-elements))))
+
+    (5am:is
+     (eq aggregate (send instance members)))
+
+    (5am:is
+     (equal '(4)
+            (array-dimensions
+             (adhoc::basket-value aggregate))))))
+
+(5am:test obsolete-array-aggregate-enumeration-1
+  ()
+
+  (defobject obsolete-array-aggregate-leaf ())
+
+  (defobject obsolete-array-aggregate-example ()
+    :components
+    ((members
+      :type 'obsolete-array-aggregate-leaf
+      :aggregate (:size 2))))
+
+  (let* ((instance
+           (make-instance
+            'obsolete-array-aggregate-example))
+
+         (old-aggregate
+           (send instance members)))
+
+    ;; Do not evaluate LIST-ELEMENTS yet.
+
+    (defobject obsolete-array-aggregate-example ()
+      :inputs
+      ((new-input 123))
+      :components
+      ((members
+        :type 'obsolete-array-aggregate-leaf
+        :aggregate (:size 4))))
+
+    ;; The old aggregate must not access the superior
+    ;; using its obsolete component definition.
+
+    (5am:signals error
+      (send old-aggregate list-elements))
+
+    ;; The failed operation must not have allocated
+    ;; a replacement aggregate.
+
+    (5am:is
+     (null
+      (adhoc::find-existing-dependent-basket
+       instance 'members nil)))
+
+    (let ((new-aggregate
+            (send instance members)))
+
+      (5am:is
+       (not (eq old-aggregate new-aggregate)))
+
+      (5am:is
+       (= 4
+          (length
+           (send new-aggregate list-elements)))))))
+
+(5am:test obsolete-table-aggregate-enumeration-1
+  ()
+
+  (defobject obsolete-table-aggregate-leaf ())
+
+  (defobject obsolete-table-aggregate-example ()
+    :components
+    ((members
+      :type 'obsolete-table-aggregate-leaf
+      :aggregate (:indices '((1) (2))))))
+
+  (let* ((instance
+           (make-instance
+            'obsolete-table-aggregate-example))
+
+         (old-aggregate
+           (send instance members)))
+
+    (defobject obsolete-table-aggregate-example ()
+      :inputs
+      ((new-input 123))
+      :components
+      ((members
+        :type 'obsolete-table-aggregate-leaf
+        :aggregate (:indices '((3) (4) (5))))))
+
+    (5am:signals error
+      (send old-aggregate list-elements))
+
+    (5am:is
+     (null
+      (adhoc::find-existing-dependent-basket
+       instance 'members nil)))
+
+    (let ((new-aggregate
+            (send instance members)))
+
+      (5am:is
+       (not (eq old-aggregate new-aggregate)))
+
+      (5am:is
+       (= 3
+          (length
+           (send new-aggregate list-elements)))))))
