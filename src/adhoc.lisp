@@ -1661,7 +1661,9 @@
 	      maybe-basket))))))
 
 
-
+(defstruct invalidation-plan
+  dependents
+  baskets)
 
 
 (defmethod slot-value-using-class ((class adhoc-class) instance
@@ -1678,6 +1680,7 @@
 				    (slotd effective-ordinary-virtual-slot-definition))
   t)
 
+
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
 					  (slotd effective-settable-slot-definition-mixin))
 
@@ -1688,33 +1691,43 @@
 
       (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
 
-        (prog1 (setf (slot-value basket 'value) new-value)
+        (let ((plan
+                (when (and (slot-boundp instance 'inittest)
+                           (slot-value instance 'inittest))
 
-          (setf (basket-status basket) :set)
+                  (collect-invalidation-plan basket))))
 
-          (when (and (slot-boundp instance 'inittest)
-                     (slot-value instance 'inittest))
-            (frob-dependents basket)))))))
+          (prog1 (setf (slot-value basket 'value) new-value)
 
+            (setf (basket-status basket) :set)
 
-(defmethod (setf slot-value-using-class) (value (class adhoc-class)
-					  (instance adhoc-scene-graph::node-mixin)
+            (when plan
+              (frob-dependents plan))))))))
+
+(defmethod (setf slot-value-using-class) (value (class adhoc-class) (instance adhoc-scene-graph::node-mixin)
 					  (slotd visual-mixin))
-  
+
   (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
-    
-    (let ((new-value (funcall (validator slotd) value)))
-      
-      (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
-	
-	(prog1 (setf (slot-value basket 'value) new-value)
 
-	  (setf (basket-status basket) :set)
-	  
-	  (when (and (slot-boundp instance 'inittest)
-		     (slot-value instance 'inittest))
-	    (frob-dependents basket :redraw instance)))))))
+    (let ((new-value (funcall (validator slotd) value)))
+
+      (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
+
+        (let ((plan
+                (when (and (slot-boundp instance 'inittest)
+                           (slot-value instance 'inittest))
+
+                  (collect-invalidation-plan basket))))
+
+          (prog1 (setf (slot-value basket 'value) new-value)
+
+            (setf (basket-status basket) :set)
+
+            (when plan
+              (frob-dependents plan :redraw instance))))))))
+
+
   
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
@@ -1722,12 +1735,23 @@
   (declare (ignore value instance))
   (error "slot ~S of type ~S is read only" (slot-definition-name slotd) (class-name (class-of slotd))))
 
-(defmethod slot-makunbound-using-class ((class adhoc-class) instance (slotd effective-basic-attribute-definition-mixin))
+
+(defmethod slot-makunbound-using-class ((class adhoc-class) instance
+					(slotd effective-basic-attribute-definition-mixin))
+
   (let ((basket (ensure-slot-basket instance slotd)))
+
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
-      (slot-makunbound basket 'value)
-      (frob-dependents basket))
+
+      (let ((plan (collect-invalidation-plan basket)))
+
+        (slot-makunbound basket 'value)
+
+        (frob-dependents plan)))
+
     (values)))
+
+
 
 
 (defparameter %dependent% nil)
@@ -2359,19 +2383,25 @@
   (ancestors-1 (slot-value adhoc-object 'superior)))
 
 
-(defun frob-dependents-1 (dependents)
-  (loop for dependent in dependents
+(defun frob-dependents-1 (plan)
+  (loop for dependent in (invalidation-plan-dependents plan)
         do
-           (destructuring-bind (object slot-name indices) dependent
+           (destructuring-bind (object slot-name indices)
+	       dependent
 
              (if indices
 
-                 (when (find-existing-dependent-basket object slot-name indices)
+                 (when
+                     (find-existing-dependent-basket object slot-name indices)
 
-                   (frob-aggregate-member-slot (component-definition object) object indices))
+                   (frob-aggregate-member-slot
+                    (component-definition object)
+                    object
+                    indices))
 
-                 (when (find-existing-dependent-basket object slot-name nil)
-
+                 (when
+                     (find-existing-dependent-basket object slot-name nil)
+		   
                    (let ((slotd
                            (resolve-dependent-slot-definition object slot-name)))
 
@@ -2379,11 +2409,15 @@
 
                        (frob-this-slot (class-of object) object slotd)))))))
 
+  (clear-invalidation-plan-dependents plan)
+
   (values))
 
-(defun frob-dependents-2 (dependents redraw)
 
-  (loop for dependent in dependents
+
+(defun frob-dependents-2 (plan redraw)
+
+  (loop for dependent in (invalidation-plan-dependents plan)
 
         with graphically-invalidated = (list redraw)
         with graphically-dead = ()
@@ -2436,6 +2470,8 @@
 
         finally
 
+	   (clear-invalidation-plan-dependents plan)
+
            (setq graphically-invalidated
                  (remove-if
                   (lambda (object)
@@ -2485,54 +2521,69 @@
                           (gfx::scene-update scene object)))))
 
   (values))
-  
 
-(defun all-dependents (basket)
+(defun collect-invalidation-plan (basket)
 
   (let ((seen (make-hash-table :test #'equal))
+        (seen-baskets (make-hash-table :test #'eq))
+        (baskets nil)
         (inputs nil)
         (others nil))
 
-    (labels
-        ((visit-basket (basket)
+    (labels ((visit-basket (basket)
 
-           (dolist (dependent (prog1 (dependents basket)
-				(setf (dependents basket) nil)))
+               (unless (gethash basket seen-baskets)
 
-             (unless (gethash dependent seen)
+		 (setf (gethash basket seen-baskets) t)
 
-               (setf (gethash dependent seen) t)
+		 (push basket baskets)
 
-               (destructuring-bind
-                   (object slot-name indices) dependent
+		 (dolist (dependent (dependents basket))
 
-                 (let ((dependent-basket
-                         (find-existing-dependent-basket object slot-name indices)))
+		   (unless (gethash dependent seen)
 
-                   (when dependent-basket
+                     (setf (gethash dependent seen) t)
 
-                     (if (and
-                          (not indices)
-                          (typep
-                           (resolve-dependent-slot-definition object slot-name)
-                           'input-definition-mixin))
+                     (destructuring-bind
+			 (object slot-name indices) dependent
 
-                         (push dependent inputs)
-                         (push dependent others))
+                       (let ((dependent-basket
+                               (find-existing-dependent-basket
+				object slot-name indices)))
 
-                     (visit-basket dependent-basket))))))))
+			 (when dependent-basket
+
+			   (if (and
+				(not indices)
+				(typep
+				 (resolve-dependent-slot-definition
+				  object slot-name)
+				 'input-definition-mixin))
+
+                               (push dependent inputs)
+                               (push dependent others))
+
+			   (visit-basket dependent-basket)))))))))
 
       (visit-basket basket))
 
-    (nconc (nreverse inputs)
-           (nreverse others))))
-	  
+    (make-invalidation-plan
+     :dependents (nconc (nreverse inputs)
+                        (nreverse others))
+     :baskets (nreverse baskets))))
 
-(defun frob-dependents (basket &key (redraw nil))
-  (let ((dependents (all-dependents basket)))
-    (if redraw
-	(frob-dependents-2 dependents redraw)
-	(frob-dependents-1 dependents))))
+(defun clear-invalidation-plan-dependents (plan)
+  (dolist (basket (invalidation-plan-baskets plan))
+    (setf (dependents basket) nil))
+  (values))
+
+
+	  
+(defun frob-dependents (plan &key (redraw nil))
+
+  (if redraw
+      (frob-dependents-2 plan redraw)
+      (frob-dependents-1 plan)))
       
 
 (defmethod slot-missing ((class adhoc-class) (instance adhoc-mixin) slot-name (op (eql 'slot-value))
