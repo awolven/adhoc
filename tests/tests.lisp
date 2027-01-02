@@ -2043,3 +2043,745 @@
        (not (slot-boundp final-result-basket 'adhoc::value)))
 
       (5am:is (= 161 (send instance final-result))))))
+
+(5am:test inherited-cross-instance-redefinition-1
+  ()
+
+  (defobject inherited-cross-instance-leaf ())
+
+  (defobject inherited-cross-instance-base ()
+    :attributes
+    ((product 10))
+    :components
+    ((a :type 'inherited-cross-instance-leaf)))
+
+  (defobject inherited-cross-instance-derived
+      (inherited-cross-instance-base))
+
+  (defobject inherited-cross-instance-container ()
+    :components
+    ((subordinate :type 'inherited-cross-instance-derived))
+    :attributes
+    ((result (+ (the subordinate product) 1))
+     (child-count (length (the subordinate children)))))
+
+  (let ((instance
+          (make-instance 'inherited-cross-instance-container)))
+
+    (5am:is (= 11 (send instance result)))
+    (5am:is (= 1 (send instance child-count)))
+
+    (let ((result-basket
+            (adhoc::slot-basket instance 'result))
+          (count-basket
+            (adhoc::slot-basket instance 'child-count)))
+
+      ;; Redefine only the superclass.
+
+      (defobject inherited-cross-instance-base ()
+        :attributes
+        ((product 20))
+        :components
+        ((a :type 'inherited-cross-instance-leaf)
+         (b :type 'inherited-cross-instance-leaf)))
+
+      ;; Both baskets must be invalidated before the derived
+      ;; instance is accessed.
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp count-basket 'adhoc::value)))
+
+      (5am:is (= 21 (send instance result)))
+      (5am:is (= 2 (send instance child-count)))
+
+      ;; Redefine the superclass a second time.
+
+      (defobject inherited-cross-instance-base ()
+        :attributes
+        ((product 30)))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp count-basket 'adhoc::value)))
+
+      (5am:is (= 31 (send instance result)))
+      (5am:is (= 0 (send instance child-count))))))
+
+(5am:test array-aggregate-class-redefinition-1
+  ()
+
+  (defobject array-class-redefinition-member-a ()
+    :attributes
+    ((marker 10)))
+
+  (defobject array-class-redefinition-member-b ()
+    :attributes
+    ((marker 20)))
+
+  (defobject array-class-redefinition-selector ()
+    :attributes
+    ((member-type 'array-class-redefinition-member-a)))
+
+  (defobject array-class-redefinition-container ()
+    :components
+    ((selector :type 'array-class-redefinition-selector)
+     (members :type (the selector member-type)
+              :aggregate (:size 3)))
+    :attributes
+    ((result
+      (send (funcall (the members) 1) marker))))
+
+  (let ((instance
+          (make-instance 'array-class-redefinition-container)))
+
+    (5am:is (= 10 (send instance result)))
+
+    (let* ((aggregate (send instance members))
+           (original-member (funcall aggregate 1))
+           (member-basket
+             (adhoc::get-aggregate-member-basket
+              aggregate 'members '(1)))
+           (result-basket
+             (adhoc::slot-basket instance 'result)))
+
+      (5am:is
+       (typep original-member
+              'array-class-redefinition-member-a))
+
+      ;; Change the expression determining the member type.
+
+      (defobject array-class-redefinition-selector ()
+        :attributes
+        ((member-type 'array-class-redefinition-member-b)))
+
+      ;; The member basket must be invalidated without
+      ;; accessing the selector or aggregate.
+
+      (5am:is
+       (not (slot-boundp member-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is (= 20 (send instance result)))
+
+      (let ((new-member (funcall aggregate 1)))
+
+        (5am:is
+         (typep new-member
+                'array-class-redefinition-member-b))
+
+        (5am:is
+         (not (eq original-member new-member)))
+
+        (5am:is
+         (eq new-member (funcall aggregate 1))))
+
+      ;; Verify that the class dependency was registered again.
+
+      (defobject array-class-redefinition-selector ()
+        :attributes
+        ((member-type 'array-class-redefinition-member-a)))
+
+      (5am:is
+       (not (slot-boundp member-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is (= 10 (send instance result)))
+
+      (5am:is
+       (typep (funcall aggregate 1)
+              'array-class-redefinition-member-a)))))
+
+(5am:test table-aggregate-class-redefinition-1
+  ()
+
+  (defobject table-class-redefinition-member-a ()
+    :attributes
+    ((marker 10)))
+
+  (defobject table-class-redefinition-member-b ()
+    :attributes
+    ((marker 20)))
+
+  (defobject table-class-redefinition-selector ()
+    :attributes
+    ((member-type 'table-class-redefinition-member-a)))
+
+  (defobject table-class-redefinition-container ()
+    :components
+    ((selector :type 'table-class-redefinition-selector)
+     (members :type (the selector member-type)
+              :aggregate (:indices '((1) (2) (3)))))
+    :attributes
+    ((result
+      (send (funcall (the members) 1) marker))))
+
+  (let ((instance
+          (make-instance 'table-class-redefinition-container)))
+
+    (5am:is (= 10 (send instance result)))
+
+    (let* ((aggregate (send instance members))
+           (original-member (funcall aggregate 1))
+           (member-basket
+             (adhoc::get-aggregate-member-basket
+              aggregate 'members '(1)))
+           (result-basket
+             (adhoc::slot-basket instance 'result)))
+
+      (5am:is
+       (typep original-member
+              'table-class-redefinition-member-a))
+
+      (defobject table-class-redefinition-selector ()
+        :attributes
+        ((member-type 'table-class-redefinition-member-b)))
+
+      (5am:is
+       (not (slot-boundp member-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is (= 20 (send instance result)))
+
+      ;; Verify preservation of the member basket during
+      ;; recomputation and lazy instance updating.
+
+      (5am:is
+       (eq member-basket
+           (adhoc::get-aggregate-member-basket
+            aggregate 'members '(1))))
+
+      (let ((new-member (funcall aggregate 1)))
+
+        (5am:is
+         (typep new-member
+                'table-class-redefinition-member-b))
+
+        (5am:is
+         (not (eq original-member new-member)))
+
+        (5am:is
+         (eq new-member (funcall aggregate 1)))
+
+        (5am:is
+         (eq new-member
+             (adhoc::basket-value member-basket))))
+
+      ;; Repeat the class redefinition.
+
+      (defobject table-class-redefinition-selector ()
+        :attributes
+        ((member-type 'table-class-redefinition-member-a)))
+
+      (5am:is
+       (not (slot-boundp member-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is (= 10 (send instance result)))
+
+      (5am:is
+       (eq member-basket
+           (adhoc::get-aggregate-member-basket
+            aggregate 'members '(1))))
+
+      (5am:is
+       (typep (funcall aggregate 1)
+              'table-class-redefinition-member-a)))))
+
+(5am:test multiple-root-class-redefinition-1
+  ()
+
+  (defobject multiple-root-subordinate ()
+    :inputs
+    ((x 10))
+    :attributes
+    ((product (* (the x) 2))))
+
+  (defobject multiple-root-container ()
+    :components
+    ((subordinate :type 'multiple-root-subordinate))
+    :attributes
+    ((result (+ (the subordinate product) 1))))
+
+  (let ((instances
+          (loop repeat 10
+                collect
+                (make-instance 'multiple-root-container))))
+
+    ;; Confirm that these really are independent roots.
+
+    (5am:is
+     (= 10
+        (length
+         (remove-duplicates
+          (mapcar
+           (lambda (instance)
+             (slot-value instance 'adhoc::root-lock))
+           instances)
+          :test #'eq))))
+
+    (loop for instance in instances
+          for i from 1
+          do
+             (setf (slot-value
+                    (send instance subordinate) 'x)
+                   i)
+
+             (assert
+              (= (1+ (* i 2))
+                 (send instance result))))
+
+    (let ((baskets
+            (mapcar
+             (lambda (instance)
+               (adhoc::slot-basket instance 'result))
+             instances)))
+
+      (defobject multiple-root-subordinate ()
+        :inputs
+        ((x 10))
+        :attributes
+        ((product (* (the x) 3))))
+
+      ;; Every root must have been processed.
+
+      (5am:is
+       (every
+        (lambda (basket)
+          (not (slot-boundp basket 'adhoc::value)))
+        baskets))
+
+      ;; Recompute in reverse order to avoid relying on
+      ;; registry traversal order.
+
+      (loop for instance in (reverse instances)
+            for i downfrom 10
+            do
+               (assert
+                (= (1+ (* i 3))
+                   (send instance result))))
+
+      ;; Verify subsequent class redefinition.
+
+      (defobject multiple-root-subordinate ()
+        :inputs
+        ((x 10))
+        :attributes
+        ((product (* (the x) 4))))
+
+      (5am:is
+       (every
+        (lambda (basket)
+          (not (slot-boundp basket 'adhoc::value)))
+        baskets))
+
+      (loop for instance in instances
+            for i from 1
+            do
+               (assert
+                (= (1+ (* i 4))
+                   (send instance result)))
+
+               (assert
+                (= i (send instance subordinate x))))
+
+      (5am:is (or t)))))
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-class-dependent-registration-1
+  ()
+
+  (defobject concurrent-class-dependent-subordinate ()
+    :attributes
+    ((product 10)))
+
+  (defobject concurrent-class-dependent-container ()
+    :components
+    ((subordinate :type 'concurrent-class-dependent-subordinate))
+    :attributes
+    ((result (+ (the subordinate product)
+                (the subordinate product)))))
+
+  (let* ((thread-count 16)
+         (instances-per-thread 8)
+         (ready (sb-thread:make-semaphore))
+         (start (sb-thread:make-semaphore))
+
+         (instance-groups
+           (loop repeat thread-count
+                 collect
+                 (loop repeat instances-per-thread
+                       collect
+                       (make-instance
+                        'concurrent-class-dependent-container))))
+
+         (instances
+           (apply #'append instance-groups))
+
+         (class
+           (find-class
+            'concurrent-class-dependent-subordinate)))
+
+    (let* ((threads
+             (loop for group in instance-groups
+                   collect
+                   (let ((instances group))
+                     (sb-thread:make-thread
+                      (lambda ()
+
+                        (sb-thread:signal-semaphore ready)
+
+                        (sb-thread:wait-on-semaphore start)
+
+                        (handler-case
+                            (progn
+                              (dolist (instance instances)
+                                (assert
+                                 (= 20
+                                    (send instance result))))
+                              t)
+                          (error (condition)
+                            condition)))))))
+
+           (ready-p
+             (unwind-protect
+                  (sb-thread:wait-on-semaphore
+                   ready :n thread-count :timeout 10)
+
+               (sb-thread:signal-semaphore
+                start thread-count)))
+
+           (results
+             (loop for thread in threads
+                   collect
+                   (sb-thread:join-thread
+                    thread :timeout 10))))
+
+      (assert ready-p)
+
+      (dolist (result results)
+        (when (typep result 'error)
+          (error result))
+        (assert (eq result t))))
+
+    ;; Verify registration and deduplication.
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (let ((table (adhoc::class-dependents class)))
+
+        (5am:is
+         (= (* thread-count instances-per-thread)
+            (hash-table-count table)))
+
+        (dolist (instance instances)
+
+          (assert
+           (equal '((result nil))
+                  (gethash instance table))))))
+
+    ;; Redefinition occurs after all registration threads
+    ;; have completed.
+
+    (defobject concurrent-class-dependent-subordinate ()
+      :attributes
+      ((product 20)))
+
+    ;; Verify that no registrations were lost.
+
+    (dolist (instance instances)
+
+      (assert
+       (not
+        (slot-boundp
+         (adhoc::slot-basket instance 'result)
+         'adhoc::value))))
+
+    ;; Verify that the registry was drained.
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (5am:is
+       (zerop
+        (hash-table-count
+         (adhoc::class-dependents class)))))
+
+    ;; Recompute all results.
+
+    (dolist (instance instances)
+      (assert (= 40 (send instance result))))
+
+    ;; Verify that all dependencies were registered again.
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (let ((table (adhoc::class-dependents class)))
+
+        (5am:is
+         (= (* thread-count instances-per-thread)
+            (hash-table-count table)))
+
+        (dolist (instance instances)
+          (assert
+           (equal '((result nil))
+                  (gethash instance table))))))
+
+  (5am:is (or t))))
+
+#+(and sbcl sb-thread)
+(defun make-class-dependent-gc-test-pointers ()
+  (let* ((instance
+           (make-instance 'class-dependent-gc-container))
+         (subordinate
+           (send instance subordinate))
+         (class
+           (class-of subordinate)))
+
+    (assert (= 20 (send instance result)))
+
+    ;; Verify that the registration actually exists before
+    ;; releasing all strong references to the tree.
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (assert
+       (equal '((result nil))
+              (gethash
+               instance
+               (adhoc::class-dependents class)))))
+
+    (list
+     (sb-ext:make-weak-pointer instance)
+     (sb-ext:make-weak-pointer subordinate))))
+
+#+(and sbcl sb-thread)
+(5am:test class-dependents-weak-key-gc-1
+  ()
+
+  (defobject class-dependent-gc-subordinate ()
+    :attributes
+    ((product 10)))
+
+  (defobject class-dependent-gc-container ()
+    :components
+    ((subordinate :type 'class-dependent-gc-subordinate))
+    :attributes
+    ((result (* 2 (the subordinate product)))))
+
+  (let* ((class
+           (find-class 'class-dependent-gc-subordinate))
+
+         (pointers
+           (sb-thread:join-thread
+            (sb-thread:make-thread
+             #'make-class-dependent-gc-test-pointers)
+            :timeout 10)))
+
+    ;; No application-owned strong references to either
+    ;; generative object should remain.
+
+    (loop repeat 5
+          do (sb-ext:gc :full t)
+          until
+          (every
+           (lambda (pointer)
+             (null (sb-ext:weak-pointer-value pointer)))
+           pointers))
+
+    ;; Both the root and its subordinate must be collectible.
+
+    (5am:is
+     (null
+      (sb-ext:weak-pointer-value
+       (first pointers))))
+
+    (5am:is
+     (null
+      (sb-ext:weak-pointer-value
+       (second pointers))))
+
+    ;; The weak-keyed registry must no longer contain
+    ;; the dependent object.
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (5am:is
+       (zerop
+        (hash-table-count
+         (adhoc::class-dependents class)))))))
+
+(defvar *class-dependent-product-evaluation-count* 0)
+
+(defvar *class-dependent-result-evaluation-count* 0)
+
+(5am:test repeated-class-dependent-invalidation-1
+  ()
+
+  (defobject repeated-class-dependent-subordinate ()
+    :attributes
+    ((product
+      (progn
+        (incf *class-dependent-product-evaluation-count*)
+        10))))
+
+  (defobject repeated-class-dependent-container ()
+    :components
+    ((subordinate :type 'repeated-class-dependent-subordinate))
+    :attributes
+    ((result
+      (progn
+        (incf *class-dependent-result-evaluation-count*)
+        (+ (the subordinate product) 1)))))
+
+  (let ((*class-dependent-product-evaluation-count* 0)
+        (*class-dependent-result-evaluation-count* 0)
+
+        (instance
+          (make-instance
+           'repeated-class-dependent-container)))
+
+    ;; Initial evaluation.
+
+    (dotimes (i 10)
+      (assert (= 11 (send instance result))))
+
+    (5am:is
+     (= 1 *class-dependent-product-evaluation-count*))
+
+    (5am:is
+     (= 1 *class-dependent-result-evaluation-count*))
+
+    (let ((result-basket
+            (adhoc::slot-basket instance 'result))
+          (class
+            (find-class
+             'repeated-class-dependent-subordinate)))
+
+      ;; First redefinition.
+
+      (defobject repeated-class-dependent-subordinate ()
+        :attributes
+        ((product
+          (progn
+            (incf *class-dependent-product-evaluation-count*)
+            20))))
+
+      ;; Redefinition must invalidate, not evaluate.
+
+      (5am:is
+       (= 1 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 1 *class-dependent-result-evaluation-count*))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (dotimes (i 10)
+        (assert (= 21 (send instance result))))
+
+      (5am:is
+       (= 2 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 2 *class-dependent-result-evaluation-count*))
+
+      (5am:is
+       (eq result-basket
+           (adhoc::slot-basket instance 'result)))
+
+      ;; Second redefinition.
+
+      (defobject repeated-class-dependent-subordinate ()
+        :attributes
+        ((product
+          (progn
+            (incf *class-dependent-product-evaluation-count*)
+            30))))
+
+      (5am:is
+       (= 2 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 2 *class-dependent-result-evaluation-count*))
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (dotimes (i 10)
+        (assert (= 31 (send instance result))))
+
+      (5am:is
+       (= 3 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 3 *class-dependent-result-evaluation-count*))
+
+      (5am:is
+       (eq result-basket
+           (adhoc::slot-basket instance 'result)))
+
+      ;; Two consecutive class redefinitions without an
+      ;; intervening access to either instance.
+
+      (defobject repeated-class-dependent-subordinate ()
+        :attributes
+        ((product
+          (progn
+            (incf *class-dependent-product-evaluation-count*)
+            40))))
+
+      (defobject repeated-class-dependent-subordinate ()
+        :attributes
+        ((product
+          (progn
+            (incf *class-dependent-product-evaluation-count*)
+            50))))
+
+      (5am:is
+       (= 3 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 3 *class-dependent-result-evaluation-count*))
+
+      (dotimes (i 10)
+        (assert (= 51 (send instance result))))
+
+      (5am:is
+       (= 4 *class-dependent-product-evaluation-count*))
+
+      (5am:is
+       (= 4 *class-dependent-result-evaluation-count*))
+
+      (5am:is
+       (eq result-basket
+           (adhoc::slot-basket instance 'result)))
+
+      ;; Verify that exactly one class dependency remains
+      ;; registered for RESULT.
+
+      (bt:with-lock-held
+          ((adhoc::class-dependents-lock class))
+
+        (5am:is
+         (equal '((result nil))
+                (gethash
+                 instance
+                 (adhoc::class-dependents class))))))))
