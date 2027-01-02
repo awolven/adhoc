@@ -1090,3 +1090,265 @@
 
     (5am:is (null (adhoc::component-eslotds class)))
     (5am:is (null (adhoc::hidden-component-eslotds class)))))
+
+(defun child-class-names (children)
+  (mapcar (lambda (child)
+            (class-name (class-of child)))
+          children))
+
+#+sbcl
+(5am:test get-object-children-redefinition-1
+  ()
+
+  (defobject children-test-leaf-1 ())
+  (defobject children-test-leaf-2 ())
+
+  (defobject children-test-parent ()
+    :components
+    ((part-1 :type 'children-test-leaf-1)))
+
+  (let ((instance (make-instance 'children-test-parent)))
+
+    (5am:is
+     (equal '(children-test-leaf-1)
+            (child-class-names
+             (get-object-children instance))))
+
+    ;; Add a component and change the instance slot layout.
+
+    (defobject children-test-parent ()
+      :inputs
+      ((test-input 123))
+      :components
+      ((part-1 :type 'children-test-leaf-1)
+       (part-2 :type 'children-test-leaf-2)))
+
+    (5am:is
+     (equal '(children-test-leaf-1
+              children-test-leaf-2)
+            (child-class-names
+             (get-object-children instance))))
+
+    ;; Change the type of an existing component.
+
+    (defobject children-test-parent ()
+      :inputs
+      ((test-input 123))
+      :components
+      ((part-1 :type 'children-test-leaf-2)
+       (part-2 :type 'children-test-leaf-2)))
+
+    (5am:is
+     (equal '(children-test-leaf-2
+              children-test-leaf-2)
+            (child-class-names
+             (get-object-children instance))))
+
+    ;; Remove a component.
+
+    (defobject children-test-parent ()
+      :components
+      ((part-2 :type 'children-test-leaf-2)))
+
+    (5am:is
+     (equal '(children-test-leaf-2)
+            (child-class-names
+             (get-object-children instance))))
+
+    ;; Remove all components.
+
+    (defobject children-test-parent ())
+
+    (5am:is
+     (null (get-object-children instance)))))
+
+#+sbcl
+(5am:test get-object-children-redefinition-2
+  ()
+
+  (defobject inherited-children-leaf-1 ())
+  (defobject inherited-children-leaf-2 ())
+
+  (defobject inherited-children-base ()
+    :components
+    ((part-1 :type 'inherited-children-leaf-1))
+    :hidden-components
+    ((part-2 :type 'inherited-children-leaf-2)))
+
+  (defobject inherited-children-derived
+      (inherited-children-base))
+
+  (let ((instance
+          (make-instance 'inherited-children-derived)))
+
+    (5am:is
+     (equal '(inherited-children-leaf-1)
+            (child-class-names
+             (get-object-children instance))))
+
+    (5am:is
+     (equal '(inherited-children-leaf-2)
+            (child-class-names
+             (adhoc::get-hidden-children instance))))
+
+    ;; Reverse visibility without changing component names
+    ;; or component types.
+
+    (defobject inherited-children-base ()
+      :components
+      ((part-2 :type 'inherited-children-leaf-2))
+      :hidden-components
+      ((part-1 :type 'inherited-children-leaf-1)))
+
+    (5am:is
+     (equal '(inherited-children-leaf-2)
+            (child-class-names
+             (get-object-children instance))))
+
+    (5am:is
+     (equal '(inherited-children-leaf-1)
+            (child-class-names
+             (adhoc::get-hidden-children instance))))
+
+    ;; Remove the hidden component.
+
+    (defobject inherited-children-base ()
+      :components
+      ((part-2 :type 'inherited-children-leaf-2)))
+
+    (5am:is
+     (equal '(inherited-children-leaf-2)
+            (child-class-names
+             (get-object-children instance))))
+
+    (5am:is
+     (null (adhoc::get-hidden-children instance)))
+
+    ;; Remove all inherited components.
+
+    (defobject inherited-children-base ())
+
+    (5am:is
+     (null (get-object-children instance)))
+
+    (5am:is
+     (null (adhoc::get-hidden-children instance)))))
+
+#+sbcl
+(5am:test cached-children-redefinition-1
+  ()
+
+  (defobject cached-children-leaf-1 ())
+  (defobject cached-children-leaf-2 ())
+
+  (defobject cached-children-base ()
+    :components
+    ((part-1 :type 'cached-children-leaf-1))
+    :hidden-components
+    ((part-2 :type 'cached-children-leaf-2)))
+
+  (defobject cached-children-derived
+      (cached-children-base))
+
+  (let ((instance
+          (make-instance 'cached-children-derived)))
+
+    ;; Compute and cache the children attribute.
+
+    (let ((children (send instance children)))
+
+      (5am:is
+       (equal '(cached-children-leaf-1)
+              (child-class-names children)))
+
+      (5am:is
+       (eq children (send instance children))))
+
+    ;; Change visibility without changing the instance
+    ;; slot layout.
+
+    (defobject cached-children-base ()
+      :components
+      ((part-2 :type 'cached-children-leaf-2))
+      :hidden-components
+      ((part-1 :type 'cached-children-leaf-1)))
+
+    (5am:is
+     (equal '(cached-children-leaf-2)
+            (child-class-names
+             (send instance children))))
+
+    ;; Remove all components.
+
+    (defobject cached-children-base ())
+
+    (5am:is
+     (null (send instance children)))))
+
+#+sbcl
+(5am:test inherited-attribute-redefinition-1
+  ()
+
+  (defobject attribute-redefinition-base ()
+    :inputs
+    ((x 10))
+    :attributes
+    ((product (* (the x) 2))))
+
+  (defobject attribute-redefinition-derived
+      (attribute-redefinition-base)
+    :attributes
+    ((result (+ (the product) 1))))
+
+  (let ((instance
+          (make-instance 'attribute-redefinition-derived)))
+
+    ;; Compute and cache both attributes.
+
+    (5am:is (= 20 (send instance product)))
+    (5am:is (= 21 (send instance result)))
+
+    ;; Establish an explicitly set input value.
+
+    (setf (slot-value instance 'x) 15)
+
+    (5am:is (= 30 (send instance product)))
+    (5am:is (= 31 (send instance result)))
+
+    ;; Redefine the superclass without changing its slot layout.
+
+    (defobject attribute-redefinition-base ()
+      :inputs
+      ((x 10))
+      :attributes
+      ((product (* (the x) 3))))
+
+    ;; Access the dependent attribute first, without explicitly
+    ;; accessing or invalidating PRODUCT.
+
+    (5am:is (= 46 (send instance result)))
+    (5am:is (= 45 (send instance product)))
+
+    ;; Verify preservation of explicitly set inputs.
+
+    (5am:is (= 15 (send instance x)))
+
+    ;; Redefine the superclass again.
+
+    (defobject attribute-redefinition-base ()
+      :inputs
+      ((x 10))
+      :attributes
+      ((product (* (the x) 4))))
+
+    (5am:is (= 61 (send instance result)))
+    (5am:is (= 60 (send instance product)))
+    (5am:is (= 15 (send instance x)))
+
+    ;; Verify that dependency propagation still works after
+    ;; repeated class redefinition.
+
+    (setf (slot-value instance 'x) 20)
+
+    (5am:is (= 81 (send instance result)))
+    (5am:is (= 80 (send instance product)))))

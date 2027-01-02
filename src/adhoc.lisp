@@ -967,6 +967,7 @@
 (defmethod validate-superclass ((c1 funcallable-adhoc-class) (c2 funcallable-standard-class))
   t)
 
+#+NOTNOW
 (defun finalize-inheritance-lite (adhoc-class)
   #+sbcl(sb-pcl::update-class adhoc-class t)
   #+ccl(let ((ccl::*update-slots-preserve-existing-wrapper* t))
@@ -976,6 +977,7 @@
   (adhoc-class-finalize-inheritance-after adhoc-class))
 
 
+#+NOTNOW
 (defun adhoc-class-finalize-inheritance-after (class)
   (let* ((adhoc-classes (remove-if-not #'(lambda (class)
 					   (typep class 'adhoc-class))
@@ -2509,7 +2511,7 @@
     ;; so using finalize-inheritance here would cause the child objects to be recomputed on every
     ;; call to get-object-children.
     ;; so what we need is to finalize the appropriate adhoc-class object stuff, without calling make-instances-obsolete
-    (finalize-inheritance-lite class)
+    #+NOTNOW(finalize-inheritance-lite class)
     ;; if we entered here from an update-instance-for-redefined-class method, the make-instances-obsolete machinery
     ;; has already been processed, and this function should demand-recompute the children
     (when %dependent%
@@ -2523,7 +2525,7 @@
 
 (defmethod get-hidden-children ((object adhoc-mixin))
   (let* ((class (class-of object)))
-    (finalize-inheritance-lite class)
+    #+NOTNOW(finalize-inheritance-lite class)
     (when %dependent%
       (pushnew %dependent% (children-dependents class) :test #'eq))
     (let ((eslotds (hidden-component-eslotds class)))
@@ -3021,7 +3023,51 @@
   ()
   (:metaclass adhoc-class))
 
+(defun make-instances-obsolete-recursively (class)
+  (let ((visited (make-hash-table :test #'eq)))
+    (labels ((visit (class)
+               (unless (gethash class visited)
+                 (setf (gethash class visited) t)
+                 (when (class-finalized-p class)
+                   (make-instances-obsolete class))
+                 (dolist (subclass (class-direct-subclasses class))
+                   (visit subclass)))))
+      (visit class)))
+  class)
 
+(defun ensure-adhoc-class (name &rest initargs)
+  (let ((old (find-class name nil)))
+    (prog1 (apply #'ensure-class name initargs)
+      (when old
+        (make-instances-obsolete-recursively old)))))
+
+(defun defobject-expansion (name supers slots metaclass direct-default-initargs)
+
+  ;; Forward declare type before compiling attribute bodies.
+  (unless (find-class name nil)
+    (ensure-class name :metaclass (or metaclass 'adhoc-class)))
+
+  `(ensure-adhoc-class
+    ',name
+    :metaclass ',metaclass
+    :direct-default-initargs
+    (list ,@(loop for (initarg expression)
+                    on direct-default-initargs by #'cddr
+                  collect
+                  #-allegro
+                  `(list ',initarg ',expression
+                         (lambda ()
+                           ,expression))
+                  #+allegro
+                  `(list ',initarg
+                         (lambda ()
+                           ,expression)
+                         ',expression)))
+    :direct-superclasses '(,@supers object)
+    :direct-slots (list ,@slots)
+    :direct-descending-attributes ',*descending-attributes*))
+
+#+NOMORE
 (defun defobject-expansion (name supers slots metaclass direct-default-initargs)
   (progn
     ;; forward declare type before compiling attribute bodies.
@@ -3044,7 +3090,7 @@
 			    :direct-slots (list ,@slots)
 			    :direct-descending-attributes ',*descending-attributes*)
 	 (when old
-	   (make-instances-obsolete old))))))
+	   (make-instances-obsolete-recursively old))))))
 
 (defgeneric adhoc-scene-graph::maybe-refresh-rm-graphics-from-root-in-new-thread (node)
   (:method (node)
