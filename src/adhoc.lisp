@@ -3035,13 +3035,13 @@
       (visit class)))
   class)
 
-(defun ensure-adhoc-class (name &rest initargs)
-  (let ((old (find-class name nil)))
-    (prog1 (apply #'ensure-class name initargs)
-      (when old
-        (make-instances-obsolete-recursively old)))))
+(defun ensure-adhoc-class (name old &rest initargs)
+  (prog1 (apply #'ensure-class name initargs)
+    (when old
+      (make-instances-obsolete-recursively old))))
 
-(defun defobject-expansion (name supers slots metaclass direct-default-initargs)
+(defun defobject-expansion
+    (name supers slots metaclass direct-default-initargs)
 
   ;; Forward declare type before compiling attribute bodies.
   (unless (find-class name nil)
@@ -3049,6 +3049,7 @@
 
   `(ensure-adhoc-class
     ',name
+    (find-class ',name nil)
     :metaclass ',metaclass
     :direct-default-initargs
     (list ,@(loop for (initarg expression)
