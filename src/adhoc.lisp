@@ -2066,13 +2066,6 @@
 		   v)))
 	(slot-makunbound basket 'value)))))
 
-#+NOMORE
-(defmethod frob-this-slot :after (class object (slotd effective-global-matrix-attribute-definition))
-  (setf (slot-value object 'adhoc-scene-graph::retransform?) t)
-  (values))
-
-
-
 (defmethod frob-aggregate-member-slot (slotd aggregate indices)
   (unbind-aggregate-slot aggregate indices))
 
@@ -2087,12 +2080,6 @@
 (defun ancestors (adhoc-object)
   (ancestors-1 (slot-value adhoc-object 'superior)))
 
-(defun any? (predicate list)
-  (loop for item in list
-	when (funcall predicate item)
-	  do (return t)
-	finally (return nil)))
-      
 
 (defun frob-dependents-1 ()
   (loop for dependent in %recompute%
