@@ -868,3 +868,115 @@
   ()
   (5am:is (basket-allocation-without-inst-lock t))
   (5am:is (basket-allocation-without-inst-lock nil)))
+
+
+#+(and sbcl sb-thread)
+(defun test-concurrent-aggregate-basket-allocation
+    (aggregate slot-name &key (thread-count 8))
+
+  (check-type thread-count (integer 2 *))
+
+  (let* ((class (class-of aggregate))
+         (slotd (adhoc::get-slot-definition class slot-name))
+         (location (gethash slot-name
+                            (adhoc::slot-locations class)))
+         (ready (sb-thread:make-semaphore))
+         (start (sb-thread:make-semaphore))
+         (finished (sb-thread:make-semaphore)))
+
+    ;; Verify the location lookup.
+    (assert (integerp location))
+    (assert (= location (slot-definition-location slotd)))
+
+    ;; Verify that the basket has not already been allocated.
+    (assert
+      (eq adhoc::+slot-unbound+
+          (funcallable-standard-instance-access aggregate location)))
+
+    (let* ((threads
+             (loop for i below thread-count
+                   collect
+                   (let ((slot (if (evenp i) slot-name slotd)))
+                     (sb-thread:make-thread
+                       (lambda ()
+                         (sb-thread:signal-semaphore ready)
+                         (sb-thread:wait-on-semaphore start)
+                         (unwind-protect
+                             (handler-case
+                                 (adhoc::slot-basket aggregate slot)
+                               (error (condition) condition))
+                           (sb-thread:signal-semaphore finished)))))))
+
+           (ready-p
+             (sb-thread:wait-on-semaphore
+               ready :n thread-count :timeout 10))
+
+           (completed-p
+             (bt:with-recursive-lock-held
+                 ((slot-value aggregate 'adhoc::inst-lock))
+
+               (sb-thread:signal-semaphore start thread-count)
+
+               (sb-thread:wait-on-semaphore
+                 finished :n thread-count :timeout 5)))
+
+           ;; Join after releasing INST-LOCK.
+           (baskets
+             (loop for thread in threads
+                   collect
+                   (sb-thread:join-thread thread :timeout 10)))
+
+           (basket (first baskets)))
+
+      (assert ready-p ()
+              "Workers did not reach the start barrier.")
+
+      (dolist (result baskets)
+        (when (typep result 'error)
+          (error result)))
+
+      (assert completed-p ()
+              "Aggregate basket allocation blocked on INST-LOCK.")
+
+      (assert (typep basket 'adhoc::basket))
+
+      (assert
+        (every (lambda (other)
+                 (eq basket other))
+               baskets))
+
+      (assert
+        (eq basket
+            (funcallable-standard-instance-access aggregate location)))
+
+      (assert
+        (eq basket (adhoc::slot-basket aggregate slot-name)))
+
+      (assert
+        (eq basket (adhoc::slot-basket aggregate slotd)))
+
+      (assert (not (slot-boundp basket 'adhoc::value)))
+      (assert (null (adhoc::dependents basket)))
+      (assert (null (adhoc::basket-status basket)))
+
+      t)))
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-array-aggregate-basket-allocation-1
+  ()
+  (dotimes (i 100)
+    (let* ((instance (make-instance 'aggregate-test-1))
+           (aggregate (send instance sfs)))
+
+      (assert
+        (test-concurrent-aggregate-basket-allocation
+          aggregate 'size))
+
+      (assert (= 10 (send aggregate size)))
+
+      (assert
+        (= 10
+           (adhoc::basket-value
+             (adhoc::slot-basket aggregate 'size))))))
+
+  (5am:is (or t)))

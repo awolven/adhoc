@@ -946,6 +946,22 @@
   t)
 
 (defclass funcallable-adhoc-class (funcallable-standard-class)
+  ((slot-locations :initform (make-hash-table)
+                   :accessor slot-locations)))
+
+(defmethod compute-slots :around
+    ((class funcallable-adhoc-class))
+  (let ((eslotds (call-next-method))
+        (locations (make-hash-table)))
+    (loop for eslotd in eslotds
+          do (setf (gethash (slot-definition-name eslotd)
+                           locations)
+                   (slot-definition-location eslotd)))
+    (setf (slot-locations class) locations)
+    eslotds))
+
+#+NIL
+(defclass funcallable-adhoc-class (funcallable-standard-class)
   ())
 
 (defmethod validate-superclass ((c1 funcallable-adhoc-class) (c2 funcallable-standard-class))
@@ -971,6 +987,8 @@
 
     (let ((components ())
 	  (hidden ()))
+
+      (clrhash (slot-locations class))
       
       (loop for eslotd in (class-slots class)
 	    do
@@ -1467,22 +1485,44 @@
          (location (gethash slot-name (slot-locations class))))
     (if (null location)
         (slot-missing class instance slot-name 'slot-value)
-        #+sbcl
-        (ensure-basket-at-place
-          (sb-mop:standard-instance-access instance location))
-        #-sbcl
-        (let ((maybe-basket
-                (standard-instance-access-compat instance location)))
-          (if (eq +slot-unbound+ maybe-basket)
-              (bt:with-recursive-lock-held
-                  ((slot-value instance 'inst-lock))
-                (let ((maybe-basket
-                        (standard-instance-access-compat instance location)))
-                  (if (eq +slot-unbound+ maybe-basket)
-                      (setf (standard-instance-access instance location)
-                            (allocate-basket))
-                      maybe-basket)))
-              maybe-basket)))))
+        (etypecase class
+          (funcallable-standard-class
+           #+sbcl
+           (ensure-basket-at-place
+             (funcallable-standard-instance-access instance location))
+
+           #-sbcl
+           (let ((maybe-basket
+                   (funcallable-standard-instance-access instance location)))
+             (if (eq +slot-unbound+ maybe-basket)
+                 (bt:with-recursive-lock-held
+                     ((slot-value instance 'inst-lock))
+                   (let ((maybe-basket
+                           (funcallable-standard-instance-access instance location)))
+                     (if (eq +slot-unbound+ maybe-basket)
+                         (setf (funcallable-standard-instance-access instance location)
+                               (allocate-basket))
+                         maybe-basket)))
+                 maybe-basket)))
+
+          (standard-class
+           #+sbcl
+           (ensure-basket-at-place
+             (standard-instance-access instance location))
+
+           #-sbcl
+           (let ((maybe-basket
+                   (standard-instance-access-compat instance location)))
+             (if (eq +slot-unbound+ maybe-basket)
+                 (bt:with-recursive-lock-held
+                     ((slot-value instance 'inst-lock))
+                   (let ((maybe-basket
+                           (standard-instance-access-compat instance location)))
+                     (if (eq +slot-unbound+ maybe-basket)
+                         (setf (standard-instance-access instance location)
+                               (allocate-basket))
+                         maybe-basket)))
+                 maybe-basket)))))))
 
 #+NOMORE
 (defmethod slot-basket (instance (slot-name symbol))
@@ -1602,6 +1642,33 @@
 		    (allocate-basket))
 	      maybe-basket))))))
 
+(defmethod slot-basket ((instance aggregate-mixin) (slotd slot-definition))
+  (let* ((slot-name (slot-definition-name slotd))
+         (class (class-of instance))
+         (location (gethash slot-name (slot-locations class))))
+
+    (if (null location)
+        (slot-missing class instance slot-name 'slot-value)
+
+        #+sbcl
+        (ensure-basket-at-place
+          (sb-mop:funcallable-standard-instance-access instance location))
+
+        #-sbcl
+        (let ((maybe-basket
+                (funcallable-standard-instance-access instance location)))
+          (if (eq +slot-unbound+ maybe-basket)
+              (bt:with-recursive-lock-held
+                  ((slot-value instance 'inst-lock))
+                (let ((maybe-basket
+                        (funcallable-standard-instance-access instance location)))
+                  (if (eq +slot-unbound+ maybe-basket)
+                      (setf (funcallable-standard-instance-access instance location)
+                            (allocate-basket))
+                      maybe-basket)))
+              maybe-basket)))))
+
+#+NOMORE
 (defmethod slot-basket ((instance aggregate-mixin) slotd)
   (let ((location (slot-definition-location slotd)))
     (let ((maybe-basket (funcallable-standard-instance-access instance location)))
