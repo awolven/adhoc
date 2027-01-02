@@ -1059,6 +1059,25 @@
 	  when (or (eq (slot-definition-location slotd) location))
 	    return slotd)))
 
+(defun resolve-dependent-slot-definition (object slot-name)
+
+  ;; Ensure that the instance has undergone any pending
+  ;; CLOS instance update before resolving its slot definition.
+
+  (slot-value object 'root-lock)
+
+  (let ((slotd
+          (get-slot-definition
+           (class-of object)
+           slot-name)))
+
+    (when (and
+           (typep slotd
+                  'effective-basic-attribute-definition-mixin)
+           (eq (slot-definition-allocation slotd)
+               :instance))
+      slotd)))
+
 (defclass basket ()
   ((value :accessor basket-value :initarg :value)
    (dependents :accessor dependents)
@@ -1278,13 +1297,8 @@
              (push basket result)
 
              ;; Traverse the ordinary dependency graph.
-             (dolist (dependent (dependents basket))
-               (destructuring-bind
-                   (object slotd indices) dependent
-                 (visit-dependent
-                  object
-                  (slot-definition-name slotd)
-                  indices)))
+	     (dolist (dependent (dependents basket))
+	       (apply #'visit-dependent dependent))
 
              ;; If aggregate storage will be invalidated,
              ;; also process dependencies on its members.
@@ -1337,32 +1351,28 @@
            maybe-basket))))
 
     (t
-     ;; Access an ordinary slot before using raw instance
-     ;; locations, allowing any pending CLOS instance update
-     ;; to take place.
-     (slot-value object 'root-lock)
+     (let ((slotd
+             (resolve-dependent-slot-definition
+              object slot-name)))
 
-     (let* ((class (class-of object))
-            (slotd (get-slot-definition class slot-name)))
+       (when slotd
 
-       (when (and slotd
-                  (eq (slot-definition-allocation slotd)
-                      :instance))
-
-         (let ((location (slot-definition-location slotd)))
+         (let ((location
+                 (slot-definition-location slotd)))
 
            (when (integerp location)
 
              (let ((maybe-basket
-                     (if (typep class
+                     (if (typep (class-of object)
                                 'funcallable-standard-class)
                          (funcallable-standard-instance-access
                           object location)
                          (standard-instance-access-compat
                           object location))))
 
-               (when (or (typep maybe-basket 'basket)
-                         (typep maybe-basket 'aggregate-mixin))
+               (when (or
+                      (typep maybe-basket 'basket)
+                      (typep maybe-basket 'aggregate-mixin))
                  maybe-basket)))))))))
 
 ;; slot basket is like slot-value except it returns the basket instead of the value
@@ -1605,11 +1615,23 @@
 
 (declaim (inline recompute?))
 (defun recompute? (object slotd indices)
-  (member (list object slotd indices) %recompute% :test #'equal))
+  (member (list object
+                (slot-definition-name slotd)
+                indices)
+          %recompute%
+          :test #'equal))
 
-(defmacro with-dependee-advisement ((object slotd &optional indices) &body body)
-  `(let* ((%dependent% (list ,object ,slotd ,indices))
-	  (%recompute% (remove %dependent% %recompute% :test #'equal)))
+
+(defmacro with-dependee-advisement
+    ((object slotd &optional indices) &body body)
+  `(let* ((%dependent%
+            (list ,object
+                  (slot-definition-name ,slotd)
+                  ,indices))
+          (%recompute%
+            (remove %dependent%
+                    %recompute%
+                    :test #'equal)))
      ,@body))
 
 
@@ -1645,13 +1667,12 @@
   (values))
 
 (defun capture-class-dependent (class)
-  (when (and %dependent% (typep class 'adhoc-class))
-    (destructuring-bind (object slotd indices) %dependent%
+  (when (and %dependent%
+             (typep class 'adhoc-class))
+    (destructuring-bind
+        (object slot-name indices) %dependent%
       (register-class-dependent
-       class
-       object
-       (slot-definition-name slotd)
-       indices)))
+       class object slot-name indices)))
   (values))
 
 (defmethod slot-value-using-class ((class adhoc-class) instance (slotd effective-basic-attribute-definition-mixin))
@@ -2137,106 +2158,180 @@
 
 (defun frob-dependents-1 ()
   (loop for dependent in %recompute%
-	do (destructuring-bind (object slotd indices) dependent
-	     (if indices
-		 ;; when indices are present, object is the aggregate
-		 ;; so as to avoid an extra slot-value call
-		 (let ((aggregate object))
-		   (frob-aggregate-member-slot slotd aggregate indices))
-		       
-		 (let ((class (class-of object)))
-		   (frob-this-slot class object slotd)))))
+        do
+           (destructuring-bind
+               (object slot-name indices) dependent
+
+             (if indices
+
+                 (when (find-existing-dependent-basket object slot-name indices)
+
+                   (frob-aggregate-member-slot
+                    (component-definition object)
+                    object
+                    indices))
+
+                 (when (find-existing-dependent-basket object slot-name nil)
+
+                   (let ((slotd
+                           (resolve-dependent-slot-definition object slot-name)))
+
+                     (when slotd
+
+                       (frob-this-slot (class-of object) object slotd)))))))
+
   (values))
 
 (defun frob-dependents-2 (redraw)
+
   (loop for dependent in %recompute%
-	with graphically-invalidated = (list redraw)
-	with graphically-dead = ()
-	with just-retransform = ()
-	do (destructuring-bind (object slotd indices) dependent
-	     (if indices
-		 ;; when indices are present, object is the aggregate
-		 ;; so as to avoid an extra slot-value call
-		 (let ((aggregate object))
-		   (let ((dead (frob-aggregate-member-slot-2 slotd aggregate indices)))
-		     (when dead
-		       (pushnew dead graphically-dead))))
 
-		 (if (and (typep slotd 'effective-global-matrix-attribute-definition)
-			  (typep object 'adhoc-scene-graph::node-mixin))
-			      
-		     (let ((class (class-of object)))				
-		       (pushnew object just-retransform)
-		       (frob-this-slot class object slotd))
-				
-		     (let ((class (class-of object)))
-		       (unless (some #'(lambda (obj)
-					 (member obj graphically-invalidated))
-				     (ancestors object))
-			 (pushnew object graphically-invalidated))
-		       (let ((dead (frob-this-slot-2 class object slotd)))
-			 (when dead
-			   (pushnew dead graphically-dead)))))))
-		    
-	finally (setq graphically-invalidated
-		      (remove-if (lambda (object)
-				   (some (lambda (ancestor)
-					   (member ancestor graphically-invalidated))
-					 (ancestors object)))
-				 graphically-invalidated))
+        with graphically-invalidated = (list redraw)
+        with graphically-dead = ()
+        with just-retransform = ()
 
-		(setq graphically-dead
-		      (remove-if (lambda (object)
-				   (some (lambda (ancestor)
-					   (member ancestor graphically-dead))
-					 (ancestors object)))
-				 graphically-dead))
+        do
+           (destructuring-bind
+               (object slot-name indices) dependent
 
-		(setq just-retransform
-		      (remove-if (lambda (object)
-				   (or (member object graphically-dead)
-				       (member object graphically-invalidated)
-				       (some (lambda (ancestor)
-					       (or (member ancestor graphically-dead)
-						   (member ancestor graphically-invalidated)))
-					     (ancestors object))))
-				 just-retransform))
+             (if indices
 
-		(let* ((scene (slot-value (slot-value redraw 'root) 'krma::scene)))
-		  
-		  (loop for object in graphically-dead
-			do (gfx::scene-erase scene object))
-		
-		  (loop for object in just-retransform
-			unless (suppressed? object)
-			  do (adhoc-scene-graph::rm-retransform-node object))
-		  
-		  (loop for object in graphically-invalidated
-			do (if (suppressed? object)
-			       (warn "~S is suppressed" object)
-			       (gfx::scene-update scene object)))))
+                 (when (find-existing-dependent-basket object slot-name indices)
+
+                   (let ((dead
+                           (frob-aggregate-member-slot-2
+                            (component-definition object) object indices)))
+
+                     (when dead
+                       (pushnew dead graphically-dead))))
+
+                 (when (find-existing-dependent-basket object slot-name nil)
+
+                   (let* ((class (class-of object))
+                          (slotd (resolve-dependent-slot-definition object slot-name)))
+
+                     (when slotd
+
+                       (if (and
+			    (typep slotd 'effective-global-matrix-attribute-definition)
+
+                            (typep object 'adhoc-scene-graph::node-mixin))
+
+                           (progn
+                             (pushnew object just-retransform)
+                             (frob-this-slot class object slotd))
+
+                           (progn
+
+                             (unless (some
+                                      (lambda (obj)
+					(member obj graphically-invalidated))
+                                      (ancestors object))
+
+                               (pushnew object graphically-invalidated))
+
+                             (let ((dead (frob-this-slot-2 class object slotd)))
+
+                               (when dead
+                                 (pushnew dead graphically-dead))))))))))
+
+        finally
+
+           (setq graphically-invalidated
+                 (remove-if
+                  (lambda (object)
+                    (some
+                     (lambda (ancestor)
+                       (member ancestor graphically-invalidated))
+                     (ancestors object)))
+                  graphically-invalidated))
+
+           (setq graphically-dead
+                 (remove-if
+                  (lambda (object)
+                    (some
+                     (lambda (ancestor)
+                       (member ancestor graphically-dead))
+                     (ancestors object)))
+                  graphically-dead))
+
+           (setq just-retransform
+                 (remove-if
+                  (lambda (object)
+                    (or
+                     (member object graphically-dead)
+                     (member object graphically-invalidated)
+                     (some
+                      (lambda (ancestor)
+                        (or
+                         (member ancestor graphically-dead)
+                         (member ancestor graphically-invalidated)))
+                      (ancestors object))))
+                  just-retransform))
+
+           (let ((scene (slot-value (slot-value redraw 'root) 'krma::scene)))
+
+             (loop for object in graphically-dead
+                   do (gfx::scene-erase scene object))
+
+             (loop for object in just-retransform
+                   unless (suppressed? object)
+                     do
+                        (adhoc-scene-graph::rm-retransform-node object))
+
+             (loop for object in graphically-invalidated
+                   do
+                      (if (suppressed? object)
+                          (warn "~S is suppressed" object)
+                          (gfx::scene-update scene object)))))
+
   (values))
   
 
 (defun all-dependents (basket)
-  (sort
-   (remove-duplicates 
-    (loop for dependent in (prog1 (dependents basket) (setf (dependents basket) nil))
-	  append (list*
-		  dependent
-		  (destructuring-bind (object slotd indices) dependent
-		    (all-dependents
-		     (if indices
-			 (get-aggregate-member-basket object (slot-definition-name slotd) indices)
-			 (slot-basket object slotd)))))))
-   #'(lambda (dep1 dep2)
-       (let ((slot1 (cadr dep1))
-	     (slot2 (cadr dep2)))
-	 (if (and (typep slot1 'input-definition-mixin)
-		  (typep slot2 'input-definition-mixin))
-	     nil
-	     (when (typep slot1 'input-definition-mixin)
-	       t))))))	  
+
+  (let ((seen (make-hash-table :test #'equal))
+        (inputs nil)
+        (others nil))
+
+    (labels
+        ((visit-basket (basket)
+
+           (dolist
+               (dependent
+                 (prog1 (dependents basket)
+                   (setf (dependents basket) nil)))
+
+             (unless (gethash dependent seen)
+
+               (setf (gethash dependent seen) t)
+
+               (destructuring-bind
+                   (object slot-name indices) dependent
+
+                 (let ((dependent-basket
+                         (find-existing-dependent-basket
+                          object slot-name indices)))
+
+                   (when dependent-basket
+
+                     (if (and
+                          (not indices)
+                          (typep
+                           (resolve-dependent-slot-definition
+                            object slot-name)
+                           'input-definition-mixin))
+
+                         (push dependent inputs)
+                         (push dependent others))
+
+                     (visit-basket dependent-basket))))))))
+
+      (visit-basket basket))
+
+    (nconc (nreverse inputs)
+           (nreverse others))))
+	  
 
 (defun frob-dependents (basket &key (redraw nil))
   (let ((%recompute% (all-dependents basket)))
@@ -2849,148 +2944,119 @@
     ((instance adhoc-mixin) added-slots discarded-slots property-list &rest initargs)
   (declare (ignore initargs))
   (let ((original-krma-scene-object nil))
-    (labels ((unbind-dependent (object new-slotd old-slotd)
-  (declare (ignore old-slotd))
+    (labels ((unbind-dependency (dependent)
 
-  (let ((location (slot-definition-location new-slotd)))
+	       (destructuring-bind
+		   (object slot-name indices) dependent
 
-    (when (integerp location)
+		 (if indices
 
-      (let ((maybe-basket
-              (if (typep (class-of object)
-                         'funcallable-standard-class)
-                  (funcallable-standard-instance-access
-                   object location)
-                  (standard-instance-access-compat
-                   object location))))
+		     (unbind-aggregate-member object indices)
 
-        (when (and
-               (or (typep maybe-basket 'basket)
-                   (typep maybe-basket 'aggregate-mixin))
-               (slot-boundp maybe-basket 'value))
+		     (let ((slotd
+			     (resolve-dependent-slot-definition object slot-name)))
 
-          ;; Preserve explicitly set values.
-          (unless
-              (and
-               (typep maybe-basket 'basket)
-               (typep new-slotd 'settable-slot-definition-mixin)
-               (eq :set (basket-status maybe-basket)))
+		       (when slotd
+			 (unbind-dependent object slotd))))))
 
-            (if (typep (class-of object)
-                       'funcallable-standard-class)
-                (setf (funcallable-standard-instance-access
-                       object location)
-                      +slot-unbound+)
-                (setf (standard-instance-access-compat
-                       object location)
-                      +slot-unbound+))
+	     (unbind-dependent (object slotd)
 
-            (let ((dependents (dependents maybe-basket)))
+	       (let ((location (slot-definition-location slotd)))
 
-              (setf (dependents maybe-basket) nil)
+		 (when (integerp location)
 
-              (loop for dependent in dependents
-                    do
-                       (destructuring-bind
-                           (object old-slotd indices)
-                           dependent
+		   (let ((maybe-basket
+			   (if (typep (class-of object) 'funcallable-standard-class)
+			       (funcallable-standard-instance-access object location)
+			       (standard-instance-access-compat	object location))))
 
-                         (if indices
-                             (unbind-aggregate-member
-                              object indices)
+		     (when (and
+			    (or (typep maybe-basket 'basket)
+				(typep maybe-basket 'aggregate-mixin))
+			    (slot-boundp maybe-basket 'value))
 
-                             (let* ((slot-name
-                                      (slot-definition-name
-                                       old-slotd))
-                                    (new-slotd
-                                      (get-slot-definition
-                                       (class-of object)
-                                       slot-name)))
+		       ;; Preserve explicitly set values.
 
-                               (when new-slotd
-                                 (unbind-dependent
-                                  object
-                                  new-slotd
-                                  old-slotd)))))))))))))
+		       (unless
+			   (and
+			    (typep maybe-basket 'basket)
+			    (typep slotd 'settable-slot-definition-mixin)
+			    (eq :set (basket-status maybe-basket)))
+
+			 (if (typep (class-of object) 'funcallable-standard-class)
+
+			     (setf (funcallable-standard-instance-access object location)
+				   +slot-unbound+)
+
+			     (setf (standard-instance-access-compat object location)
+				   +slot-unbound+))
+
+			 (let ((dependents (dependents maybe-basket)))
+
+			   (setf (dependents maybe-basket) nil)
+
+			   (dolist (dependent dependents)
+			     (unbind-dependency dependent)))))))))
 
 	     (unbind-aggregate-member (aggregate indices)
 
-  (assert (typep aggregate 'aggregate-mixin))
+	       (assert (typep aggregate 'aggregate-mixin))
 
-  (when (slot-boundp aggregate 'value)
+	       (when (slot-boundp aggregate 'value)
 
-    (let* ((storage (slot-value aggregate 'value))
+		 (let* ((storage (slot-value aggregate 'value))
 
-           (member-basket
-             (etypecase storage
-               (hash-table
-                (gethash indices storage))
+			(member-basket (etypecase storage
+					 (hash-table
+					  (gethash indices storage))
 
-               (array
-                (when (apply #'array-in-bounds-p
-                             storage indices)
-                  (apply #'aref storage indices))))))
+					 (array
+					  (when (apply #'array-in-bounds-p storage indices)
+					    (apply #'aref storage indices))))))
 
-      (when (and (typep member-basket 'basket)
-                 (slot-boundp member-basket 'value))
+		   (when (and (typep member-basket 'basket)
+			      (slot-boundp member-basket 'value))
 
-        (etypecase storage
-          (hash-table
-           (remhash indices storage))
+		     (etypecase storage
+		       (hash-table
+			(remhash indices storage))
 
-          (array
-           (slot-makunbound member-basket 'value)))
+		       (array
+			(slot-makunbound member-basket 'value)))
 
-        (let ((dependents (dependents member-basket)))
+		     (let ((dependents (dependents member-basket)))
 
-          (setf (dependents member-basket) nil)
+		       (setf (dependents member-basket) nil)
 
-          (loop for dependent in dependents
-                do
-                   (destructuring-bind
-                       (object old-slotd indices)
-                       dependent
-
-                     (if indices
-                         (unbind-aggregate-member
-                          object indices)
-
-                         (let* ((slot-name
-                                  (slot-definition-name old-slotd))
-                                (new-slotd
-                                  (get-slot-definition
-                                   (class-of object)
-                                   slot-name)))
-
-                           (when new-slotd
-                             (unbind-dependent
-                              object new-slotd old-slotd)))))))))))
+		       (dolist (dependent dependents)
+			 (unbind-dependency dependent)))))))
 	     
-
 	     (process-discarded-slots ()
+
 	       (loop for (slot-name value) on property-list by #'cddr
+
 		     when (and (eq slot-name 'krma::scene)
 			       value
-			       (not (or (typep value 'basket) (typep value 'aggregate-mixin)))
+			       (not (or (typep value 'basket)
+					(typep value 'aggregate-mixin)))
 			       (typep value 'gfx::krma-obj-gfx-scene-mixin))
+
 		       do (setq original-krma-scene-object value)
-		     when (or (typep value 'basket) (typep value 'aggregate-mixin))
-		       do (when (and (eq slot-name 'krma::scene)
-				     (typep value 'basket)
-				     (slot-boundp value 'value)
-				     (typep (slot-value value 'value) 'gfx::krma-obj-gfx-scene-mixin))
+
+		     when (or (typep value 'basket)
+			      (typep value 'aggregate-mixin))
+
+		       do
+			  (when (and
+				 (eq slot-name 'krma::scene)
+				 (typep value 'basket)
+				 (slot-boundp value 'value)
+				 (typep (slot-value value 'value) 'gfx::krma-obj-gfx-scene-mixin))
+
 			    (setq original-krma-scene-object (slot-value value 'value)))
-			  (let ((dependents (dependents value)))
-			    ;; not necessary here to setf (dependents value) to nil,
-			    ;; since value will be GC'd
-			    (loop for dependent in dependents
-				  do (destructuring-bind (object old-slotd indices) dependent
-				       (let* ((slot-name (slot-definition-name old-slotd))
-					      (new-slotd (get-slot-definition (class-of object) slot-name)))
-					 (when new-slotd
-					   (if indices
-					       (unbind-aggregate-member object indices)
-					       (unbind-dependent object new-slotd old-slotd)))))))))
+
+			  (dolist (dependent (dependents value))
+			    (unbind-dependency dependent))))
 
 	     (process-remaining-dependencies ()
 	       (let (#-ecl
@@ -3001,103 +3067,97 @@
 			     instance))
 		     #+CCL
 		     (size (ccl::uvsize slotv))
-		     (slotds (remove-if-not #'(lambda (slotd)
-						;; we don't deal with allocation :class or allocation :none
-						(eq :instance (slot-definition-allocation slotd)))
-					    (class-slots (class-of instance)))))
-	       
+		     (slotds
+		       (remove-if-not
+			#'(lambda (slotd)
+			    (eq :instance (slot-definition-allocation slotd)))
+			(class-slots (class-of instance)))))
+
 		 #+(OR ALLEGRO SBCL)
 		 (loop for maybe-basket across slotv
 		       for i from 0
 		       for slotd in slotds
+
 		       unless (= i (slot-definition-location slotd))
 			 do (error "slotd location does not match slotv index ~S ~S"
 				   (slot-definition-location slotd) i)
-			    
-		       do (unless (eq maybe-basket +slot-unbound+)
-			    
+
+		       do
+			  (unless (eq maybe-basket +slot-unbound+)
+
 			    (when (eq (slot-definition-name slotd) 'krma::scene)
 			      (if (typep maybe-basket 'basket)
-				  (when (and (slot-boundp maybe-basket 'value)
-					       (typep (slot-value maybe-basket 'value) 'gfx::krma-obj-gfx-scene-mixin))
-				      (setq original-krma-scene-object (slot-value maybe-basket 'value)))
+				  (when (and
+					 (slot-boundp maybe-basket 'value)
+					 (typep (slot-value maybe-basket 'value) 'gfx::krma-obj-gfx-scene-mixin))
+				    (setq original-krma-scene-object (slot-value maybe-basket 'value)))
+
 				  (unless (typep maybe-basket 'aggregate-mixin)
 				    (when (typep maybe-basket 'gfx::krma-obj-gfx-scene-mixin)
 				      (setq original-krma-scene-object maybe-basket)))))
 
-			    (when (or (typep maybe-basket 'basket) (typep maybe-basket 'aggregate-mixin))
-			      ;; preserve set settable slots set but process their dependents:
+			    (when (or (typep maybe-basket 'basket)
+				      (typep maybe-basket 'aggregate-mixin))
+
+			      ;; Preserve explicitly set settable slots,
+			      ;; but process their dependents.
+
 			      (unless (and (typep slotd 'settable-slot-definition-mixin)
 					   (eq :set (basket-status maybe-basket)))
+				
 				(setf (svref slotv i) +slot-unbound+))
-			    
-			      (let ((dependents (dependents maybe-basket)))
-				(loop for dependent in dependents
-				      do (destructuring-bind (object old-slotd indices) dependent
-					   (let* ((slot-name (slot-definition-name old-slotd))
-						  (new-slotd (get-slot-definition (class-of object) slot-name)))
-					     (when new-slotd
-					       (if indices
-						   (unbind-aggregate-member object indices)
-						   (unbind-dependent object new-slotd old-slotd)))))))))
+			      
+			      (dolist (dependent (dependents maybe-basket))
+				(unbind-dependency dependent)))))
+		 
 		 #+CCL
 		 (loop for i from 1 below size
 		       for slotd in slotds
+
 		       unless (= i (slot-definition-location slotd))
 			 do (error "slotd location does not match slotv index ~S ~S"
 				   (slot-definition-location slotd) i)
-		       do (let ((maybe-basket (ccl::%svref slotv i)))
+
+		       do
+			  (let ((maybe-basket (ccl::%svref slotv i)))
+
 			    (unless (eq maybe-basket +slot-unbound+)
-			      
+
 			      (when (eq (slot-definition-name slotd) 'krma::scene)
 				(if (typep maybe-basket 'basket)
 				    (when (and (slot-boundp maybe-basket 'value)
 					       (typep (slot-value maybe-basket 'value) 'gfx::krma-obj-gfx-scene-mixin))
 				      (setq original-krma-scene-object (slot-value maybe-basket 'value)))
+
 				    (unless (typep maybe-basket 'aggregate-mixin)
 				      (when (typep maybe-basket 'gfx::krma-obj-gfx-scene-mixin)
 					(setq original-krma-scene-object maybe-basket)))))
-				
 
-			      (when (or (typep maybe-basket 'basket) (typep maybe-basket 'aggregate-mixin))
-				;; preserve set settable slots set but process their dependents:
+			      (when (or (typep maybe-basket 'basket)
+					(typep maybe-basket 'aggregate-mixin))
+
+				;; Preserve explicitly set settable slots,
+				;; but process their dependents.
+
 				(unless (and (typep slotd 'settable-slot-definition-mixin)
 					     (eq :set (basket-status maybe-basket)))
-				  (setf (svref slotv i) +slot-unbound+))
-			    
-				(let ((dependents (dependents maybe-basket)))
-				  (loop for dependent in dependents
-					do (destructuring-bind (object old-slotd indices) dependent
-					     (let* ((slot-name (slot-definition-name old-slotd))
-						    (new-slotd (get-slot-definition (class-of object) slot-name)))
-					       (when new-slotd
-						 (if indices
-						     (unbind-aggregate-member object indices)
-						     (unbind-dependent object new-slotd old-slotd)))))))))
-			      
-			    (when (or (typep maybe-basket 'basket) (typep maybe-basket 'aggregate-mixin))
-			      ;; preserve set settable slots set but process their dependents:
-			      (unless (and (typep slotd 'settable-slot-definition-mixin)
-					   (eq :set (basket-status maybe-basket)))
-				(setf (ccl::%svref slotv i) +slot-unbound+)
+
+				  (setf (ccl::%svref slotv i) +slot-unbound+))
 				
-				(let ((dependents (dependents maybe-basket)))
-				  (loop for dependent in dependents
-					do (destructuring-bind (object old-slotd indices) dependent
-					     (let* ((slot-name (slot-definition-name old-slotd))
-						    (new-slotd (get-slot-definition (class-of object) slot-name)))
-					       (when new-slotd
-						 (if indices
-						     (unbind-aggregate-member object indices)
-						     (unbind-dependent
-						      object new-slotd old-slotd))))))))))))
-		 #+ecl
+				(dolist (dependent (dependents maybe-basket))
+				  (unbind-dependency dependent))))))
+		 
+		 #+ECL
 		 (loop for i from 0
 		       for slotd in slotds
+		       
 		       unless (= i (slot-definition-location slotd))
 			 do (error "slotd location does not match slotv index ~S ~S"
 				   (slot-definition-location slotd) i)
-		       do (let ((maybe-basket (si::instance-ref instance i)))
+			    
+		       do
+			  (let ((maybe-basket (si::instance-ref instance i)))
+
 			    (unless (eq maybe-basket +slot-unbound+)
 
 			      (when (eq (slot-definition-name slotd) 'krma::scene)
@@ -3105,25 +3165,24 @@
 				    (when (and (slot-boundp maybe-basket 'value)
 					       (typep (slot-value maybe-basket 'value) 'gfx::krma-obj-gfx-scene-mixin))
 				      (setq original-krma-scene-object (slot-value maybe-basket 'value)))
+
 				    (unless (typep maybe-basket 'aggregate-mixin)
 				      (when (typep maybe-basket 'gfx::krma-obj-gfx-scene-mixin)
 					(setq original-krma-scene-object maybe-basket)))))
-			      
-			      (when (or (typep maybe-basket 'basket) (typep maybe-basket 'aggregate-mixin))
-				;; preserve set settable slots set but process their dependents:
+
+			      (when (or (typep maybe-basket 'basket)
+					(typep maybe-basket 'aggregate-mixin))
+
+				;; Preserve explicitly set settable slots,
+				;; but process their dependents.
+
 				(unless (and (typep slotd 'settable-slot-definition-mixin)
 					     (eq :set (basket-status maybe-basket)))
-				  (si::instance-set instance i +slot-unbound+)))
-			 
-			      (let ((dependents (dependents maybe-basket)))
-				(loop for dependent in dependents
-				      do (destructuring-bind (object old-slotd indices) dependent
-					   (let* ((slot-name (slot-definition-name old-slotd))
-						  (new-slotd (get-slot-definition (class-of object) slot-name)))
-					     (when new-slotd
-					       (if indices
-						   (unbind-aggregate-member object indices)
-						   (unbind-dependent object new-slotd old-slotd)))))))))))))
+				  
+				  (si::instance-set instance i +slot-unbound+))
+				
+				(dolist (dependent (dependents maybe-basket))
+				  (unbind-dependency dependent)))))))))
 
       (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
 	;; first, process the dependencies of the discarded slots:
