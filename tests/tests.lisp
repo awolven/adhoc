@@ -980,3 +980,113 @@
              (adhoc::slot-basket aggregate 'size))))))
 
   (5am:is (or t)))
+
+#+sbcl
+(5am:test inherited-descending-attributes-redefinition-1
+  ()
+
+  (defobject descending-metadata-base ()
+    :attributes
+    ((test-value 123)))
+
+  (defobject descending-metadata-derived
+      (descending-metadata-base))
+
+  (let ((class (find-class 'descending-metadata-derived)))
+
+    (finalize-inheritance class)
+
+    (5am:is
+     (not (member 'test-value
+                  (adhoc::effective-descending-attributes class))))
+
+    (defobject descending-metadata-base ()
+      :attributes
+      ((test-value :descending 123)))
+
+    (5am:is
+     (member 'test-value
+             (adhoc::effective-descending-attributes class)))
+
+    (defobject descending-metadata-base ()
+      :attributes
+      ((test-value 123)))
+
+    (5am:is
+     (not (member 'test-value
+                  (adhoc::effective-descending-attributes class))))))
+
+#+sbcl
+(5am:test inherited-component-metadata-redefinition-1
+  ()
+
+  (defobject component-metadata-leaf ())
+
+  (defobject component-metadata-base ())
+
+  (defobject component-metadata-derived
+      (component-metadata-base))
+
+  (let ((class (find-class 'component-metadata-derived)))
+
+    (finalize-inheritance class)
+
+    (5am:is (null (adhoc::component-eslotds class)))
+    (5am:is (null (adhoc::hidden-component-eslotds class)))
+
+    (defobject component-metadata-base ()
+      :components
+      ((visible-part :type 'component-metadata-leaf))
+      :hidden-components
+      ((hidden-part :type 'component-metadata-leaf)))
+
+    (5am:is
+     (equal '(visible-part)
+            (mapcar #'slot-definition-name
+                    (adhoc::component-eslotds class))))
+
+    (5am:is
+     (equal '(hidden-part)
+            (mapcar #'slot-definition-name
+                    (adhoc::hidden-component-eslotds class))))
+
+    (5am:is
+     (eq (first (adhoc::component-eslotds class))
+         (adhoc::get-slot-definition class 'visible-part)))
+
+    (5am:is
+     (eq (first (adhoc::hidden-component-eslotds class))
+         (adhoc::get-slot-definition class 'hidden-part)))
+
+    ;; Reverse component visibility.
+
+    (defobject component-metadata-base ()
+      :components
+      ((hidden-part :type 'component-metadata-leaf))
+      :hidden-components
+      ((visible-part :type 'component-metadata-leaf)))
+
+    (5am:is
+     (equal '(hidden-part)
+            (mapcar #'slot-definition-name
+                    (adhoc::component-eslotds class))))
+
+    (5am:is
+     (equal '(visible-part)
+            (mapcar #'slot-definition-name
+                    (adhoc::hidden-component-eslotds class))))
+
+    (5am:is
+     (eq (first (adhoc::component-eslotds class))
+         (adhoc::get-slot-definition class 'hidden-part)))
+
+    (5am:is
+     (eq (first (adhoc::hidden-component-eslotds class))
+         (adhoc::get-slot-definition class 'visible-part)))
+
+    ;; Remove both components.
+
+    (defobject component-metadata-base ())
+
+    (5am:is (null (adhoc::component-eslotds class)))
+    (5am:is (null (adhoc::hidden-component-eslotds class)))))

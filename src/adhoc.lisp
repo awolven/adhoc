@@ -975,6 +975,7 @@
   #+ecl(clos::recursively-update-classes adhoc-class)
   (adhoc-class-finalize-inheritance-after adhoc-class))
 
+
 (defun adhoc-class-finalize-inheritance-after (class)
   (let* ((adhoc-classes (remove-if-not #'(lambda (class)
 					   (typep class 'adhoc-class))
@@ -989,22 +990,61 @@
 	  (hidden ()))
 
       (loop for eslotd in (class-slots class)
-	    with locs = (make-hash-table)
+	    ;;with locs = (make-hash-table)
 	    do
-	       (setf (gethash (slot-definition-name eslotd) locs)
-		     (slot-definition-location eslotd))
+	       ;;(setf (gethash (slot-definition-name eslotd) locs)
+		 ;;    (slot-definition-location eslotd))
 
 	   (when (typep eslotd 'effective-component-definition-mixin)
 	     (if (slot-hidden? eslotd)
 		 (push eslotd hidden)
 		 (push eslotd components)))
 	   
-	    finally (setf (slot-locations class) locs
+	    finally (setf 
 			  (component-eslotds class) (nreverse components)
 			  (hidden-component-eslotds class) (nreverse hidden))))
     (values)))
-    
 
+(defmethod compute-slots :around ((class adhoc-class))
+  (let* ((eslotds (call-next-method))
+         (locations (make-hash-table))
+         (components nil)
+         (hidden nil)
+         (adhoc-classes
+           (remove-if-not
+            (lambda (class)
+              (typep class 'adhoc-class))
+            (#-allegro class-precedence-list
+             #+allegro compute-class-precedence-list
+             class)))
+         (all-descending-attributes
+           (apply #'append
+                  (mapcar #'direct-descending-attributes
+                          adhoc-classes))))
+
+    (loop for eslotd in eslotds
+          do (setf (gethash (slot-definition-name eslotd)
+                           locations)
+                   (slot-definition-location eslotd))
+
+             (when (typep eslotd
+                         'effective-component-definition-mixin)
+               (if (slot-hidden? eslotd)
+                   (push eslotd hidden)
+                   (push eslotd components))))
+
+    (setf (slot-locations class)
+          locations
+          (component-eslotds class)
+          (nreverse components)
+          (hidden-component-eslotds class)
+          (nreverse hidden)
+          (effective-descending-attributes class)
+          (remove-duplicates all-descending-attributes))
+
+    eslotds))
+
+#+NOMORE
 (defmethod finalize-inheritance :after ((class adhoc-class))
   (adhoc-class-finalize-inheritance-after class))
 
