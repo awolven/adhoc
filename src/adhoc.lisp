@@ -2053,8 +2053,7 @@
 
 (defmethod frob-this-slot (class object (slotd basic-attribute-definition-mixin))
   (let ((basket (slot-basket object slotd)))
-    ;; we don't want to erase basket dependents here
-    ;; because they may be used by an eager computation later
+    ;; think: maybe we should remove basket dependents here
     (unless (eq (basket-status basket) :set)
       (slot-makunbound basket 'value))))
 
