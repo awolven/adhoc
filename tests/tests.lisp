@@ -1375,3 +1375,473 @@
         '((1) (2) (3))))))
 
   (5am:is (or t)))
+
+#+(and sbcl sb-thread)
+(defun root-lock-available-p (aggregate)
+  (let ((lock (slot-value aggregate 'adhoc::root-lock)))
+    (sb-thread:join-thread
+     (sb-thread:make-thread
+      (lambda ()
+        (when (sb-thread:grab-mutex lock :waitp nil)
+          (unwind-protect
+               t
+            (sb-thread:release-mutex lock)))))
+     :timeout 10)))
+
+#+(and sbcl sb-thread)
+(defvar *aggregate-member-basket-probe* nil)
+
+#+(and sbcl sb-thread)
+(defvar *aggregate-member-value-probe* nil)
+
+#+(and sbcl sb-thread)
+(defmethod adhoc::get-aggregate-member-basket :around
+    ((aggregate adhoc::aggregate-mixin) slot-name indices)
+  (declare (ignore slot-name indices))
+  (let ((basket (call-next-method)))
+    (when *aggregate-member-basket-probe*
+      (funcall *aggregate-member-basket-probe*
+               aggregate basket))
+    basket))
+
+#+(and sbcl sb-thread)
+(defmethod adhoc::basket-value :around
+    ((basket adhoc::basket))
+  (when *aggregate-member-value-probe*
+    (funcall *aggregate-member-value-probe* basket))
+  (call-next-method))
+
+#+(and sbcl sb-thread)
+(defun test-ensure-aggregate-member-locking
+    (aggregate indices)
+  (let ((probe-called-p nil))
+
+    ;; Establish that ROOT-LOCK is initially available.
+    (assert (root-lock-available-p aggregate))
+
+    (let ((*aggregate-member-basket-probe*
+            (lambda (object basket)
+              (declare (ignore basket))
+              (when (eq object aggregate)
+                (setf probe-called-p t)
+                (assert
+                 (not (root-lock-available-p aggregate))
+                 ()
+                 "ROOT-LOCK released after member basket lookup.")))))
+
+      (let ((basket
+              (adhoc::ensure-aggregate-member
+               aggregate indices)))
+        (assert (typep basket 'adhoc::basket))
+        (assert (slot-boundp basket 'adhoc::value))))
+
+    (assert probe-called-p)
+
+    ;; Verify that ROOT-LOCK was released upon return.
+    (assert (root-lock-available-p aggregate))
+
+    t))
+
+#+(and sbcl sb-thread)
+(5am:test ensure-array-aggregate-member-locking-1
+  ()
+  (let* ((instance (make-instance 'aggregate-test-1))
+         (aggregate (send instance sfs)))
+    (5am:is
+     (test-ensure-aggregate-member-locking
+      aggregate '(1)))))
+
+#+(and sbcl sb-thread)
+(5am:test ensure-table-aggregate-member-locking-1
+  ()
+  (let* ((instance (make-instance 'aggregate-test-2))
+         (aggregate (send instance sfs)))
+    (5am:is
+     (test-ensure-aggregate-member-locking
+      aggregate '(1)))))
+
+#+(and sbcl sb-thread)
+(defun test-aggregate-lookup-locking
+    (aggregate indices)
+  (let* ((basket
+           (adhoc::ensure-aggregate-member
+            aggregate indices))
+         (child (adhoc::basket-value basket))
+         (probe-called-p nil))
+
+    (assert (root-lock-available-p aggregate))
+
+    (let ((*aggregate-member-value-probe*
+            (lambda (object)
+              (when (eq object basket)
+                (setf probe-called-p t)
+                (assert
+                 (not (root-lock-available-p aggregate))
+                 ()
+                 "ROOT-LOCK released before member value retrieval.")))))
+
+      (assert
+       (eq child
+           (apply #'adhoc::aggregate-lookup
+                  aggregate indices))))
+
+    (assert probe-called-p)
+
+    (assert (root-lock-available-p aggregate))
+
+    t))
+
+#+(and sbcl sb-thread)
+(5am:test array-aggregate-lookup-locking-1
+  ()
+  (let* ((instance (make-instance 'aggregate-test-1))
+         (aggregate (send instance sfs)))
+    (5am:is
+     (test-aggregate-lookup-locking
+      aggregate '(1)))))
+
+#+(and sbcl sb-thread)
+(5am:test table-aggregate-lookup-locking-1
+  ()
+  (let* ((instance (make-instance 'aggregate-test-2))
+         (aggregate (send instance sfs)))
+    (5am:is
+     (test-aggregate-lookup-locking
+      aggregate '(1)))))
+
+(defvar *aggregate-initialization-probe* nil)
+
+(defmethod initialize-instance :around
+    ((aggregate adhoc::aggregate-mixin)
+     &rest initargs &key superior &allow-other-keys)
+  (declare (ignore initargs))
+
+  (when *aggregate-initialization-probe*
+    (funcall *aggregate-initialization-probe*
+             :before aggregate superior))
+
+  (prog1 (call-next-method)
+    (when *aggregate-initialization-probe*
+      (funcall *aggregate-initialization-probe*
+               :after aggregate superior))))
+
+(defun raw-aggregate-slot-value (instance slot-name)
+  (let ((location
+          (gethash slot-name
+                   (adhoc::slot-locations
+                    (class-of instance)))))
+    (assert (integerp location))
+    (standard-instance-access instance location)))
+
+(defun check-initialized-aggregate (aggregate instance slotd)
+  (assert (typep aggregate (adhoc::aggregate-class slotd)))
+
+  (assert (eq (superior aggregate) instance))
+
+  (assert (eq (component-definition aggregate) slotd))
+
+  (assert
+   (eq (slot-value aggregate 'adhoc::root)
+       (slot-value instance 'adhoc::root)))
+
+  (assert
+   (eq (slot-value aggregate 'adhoc::root-lock)
+       (slot-value instance 'adhoc::root-lock)))
+
+  (assert (slot-boundp aggregate 'adhoc::inst-lock))
+
+  (assert (null (adhoc::dependents aggregate)))
+
+  ;; Aggregate member storage is still lazily initialized.
+  (assert (not (slot-boundp aggregate 'adhoc::value)))
+
+  t)
+
+(defun test-aggregate-publication (class-name)
+  (let* ((instance (make-instance class-name))
+         (slotd
+           (adhoc::get-slot-definition
+            (class-of instance) 'sfs))
+         (phases nil)
+         (initialized-aggregate nil))
+
+    (assert
+     (eq adhoc::+slot-unbound+
+         (raw-aggregate-slot-value instance 'sfs)))
+
+    (let ((*aggregate-initialization-probe*
+            (lambda (phase aggregate superior)
+              (when (eq superior instance)
+                (push phase phases)
+
+                (assert
+                 (eq adhoc::+slot-unbound+
+                     (raw-aggregate-slot-value
+                      instance 'sfs))
+                 ()
+                 "Aggregate published during initialization: ~S"
+                 phase)
+
+                (when (eq phase :after)
+                  (check-initialized-aggregate
+                   aggregate instance slotd)
+                  (setf initialized-aggregate aggregate))))))
+
+      (let ((aggregate
+              (adhoc::slot-basket instance slotd)))
+
+        (assert (eq aggregate initialized-aggregate))
+
+        (assert
+         (eq aggregate
+             (raw-aggregate-slot-value instance 'sfs)))))
+
+    (assert (equal (reverse phases) '(:before :after)))
+
+    t))
+
+(5am:test array-aggregate-publication-1
+  ()
+  (5am:is
+   (test-aggregate-publication 'aggregate-test-1)))
+
+(5am:test table-aggregate-publication-1
+  ()
+  (5am:is
+   (test-aggregate-publication 'aggregate-test-2)))
+
+(define-condition aggregate-initialization-test-error
+    (error)
+  ())
+
+(defun test-failed-aggregate-publication (class-name)
+  (let* ((instance (make-instance class-name))
+         (slotd
+           (adhoc::get-slot-definition
+            (class-of instance) 'sfs))
+         (failed-aggregate nil))
+
+    (assert
+     (eq adhoc::+slot-unbound+
+         (raw-aggregate-slot-value instance 'sfs)))
+
+    (let ((*aggregate-initialization-probe*
+            (lambda (phase aggregate superior)
+              (when (and (eq superior instance)
+                         (eq phase :after))
+                (setf failed-aggregate aggregate)
+                (error 'aggregate-initialization-test-error)))))
+
+      (assert
+       (handler-case
+           (progn
+             (adhoc::slot-basket instance slotd)
+             nil)
+         (aggregate-initialization-test-error ()
+           t))))
+
+    (assert failed-aggregate)
+
+    ;; The failed aggregate must not have been published.
+    (assert
+     (eq adhoc::+slot-unbound+
+         (raw-aggregate-slot-value instance 'sfs)))
+
+    ;; Retry without the initialization probe.
+    (let ((aggregate
+            (adhoc::slot-basket instance slotd)))
+
+      (assert (not (eq aggregate failed-aggregate)))
+
+      (check-initialized-aggregate aggregate instance slotd)
+
+      (assert
+       (eq aggregate
+           (raw-aggregate-slot-value instance 'sfs))))
+
+    t))
+
+(5am:test failed-array-aggregate-publication-1
+  ()
+  (5am:is
+   (test-failed-aggregate-publication 'aggregate-test-1)))
+
+(5am:test failed-table-aggregate-publication-1
+  ()
+  (5am:is
+   (test-failed-aggregate-publication 'aggregate-test-2)))
+
+(defun test-aggregate-allocation-order (class-name)
+  (dolist (symbol-first-p '(t nil))
+
+    (let* ((instance (make-instance class-name))
+           (slotd
+             (adhoc::get-slot-definition
+              (class-of instance) 'sfs)))
+
+      (assert
+       (eq adhoc::+slot-unbound+
+           (raw-aggregate-slot-value instance 'sfs)))
+
+      (let* ((first-aggregate
+               (adhoc::slot-basket
+                instance
+                (if symbol-first-p 'sfs slotd)))
+             (second-aggregate
+               (adhoc::slot-basket
+                instance
+                (if symbol-first-p slotd 'sfs))))
+
+        (check-initialized-aggregate
+         first-aggregate instance slotd)
+
+        (assert (eq first-aggregate second-aggregate))
+
+        (assert
+         (eq first-aggregate
+             (raw-aggregate-slot-value instance 'sfs)))
+
+        ;; Initialize the aggregate member storage normally.
+        (assert
+         (eq first-aggregate (send instance sfs)))
+
+        ;; Verify that the funcallable instance function works.
+        (let ((child (funcall first-aggregate 1)))
+          (assert (typep child 'simple-foo))
+          (assert
+           (eq child (funcall first-aggregate 1)))))))
+
+  t)
+
+(5am:test array-aggregate-allocation-order-1
+  ()
+  (5am:is
+   (test-aggregate-allocation-order 'aggregate-test-1)))
+
+(5am:test table-aggregate-allocation-order-1
+  ()
+  (5am:is
+   (test-aggregate-allocation-order 'aggregate-test-2)))
+
+#+(and sbcl sb-thread)
+(defun test-concurrent-aggregate-publication
+    (class-name &key (thread-count 8))
+
+  (check-type thread-count (integer 2 *))
+
+  (let* ((instance (make-instance class-name))
+         (slotd
+           (adhoc::get-slot-definition
+            (class-of instance) 'sfs))
+         (ready (sb-thread:make-semaphore))
+         (start (sb-thread:make-semaphore))
+         (counter-lock (sb-thread:make-mutex))
+         (initialization-count 0)
+
+         (probe
+           (lambda (phase aggregate superior)
+             (when (eq superior instance)
+
+               (assert
+                (eq adhoc::+slot-unbound+
+                    (raw-aggregate-slot-value instance 'sfs)))
+
+               (when (eq phase :after)
+                 (check-initialized-aggregate
+                  aggregate instance slotd)
+
+                 (sb-thread:with-mutex (counter-lock)
+                   (incf initialization-count)))))))
+
+    (assert
+     (eq adhoc::+slot-unbound+
+         (raw-aggregate-slot-value instance 'sfs)))
+
+    (let* ((threads
+             (loop for i below thread-count
+                   collect
+                   (let ((slot (if (evenp i) 'sfs slotd)))
+                     (sb-thread:make-thread
+                      (lambda ()
+                        (sb-thread:signal-semaphore ready)
+                        (sb-thread:wait-on-semaphore start)
+
+                        (let ((*aggregate-initialization-probe*
+                                probe))
+                          (handler-case
+                              (adhoc::slot-basket instance slot)
+                            (error (condition)
+                              condition))))))))
+
+           (ready-p
+             (unwind-protect
+                  (sb-thread:wait-on-semaphore
+                   ready :n thread-count :timeout 10)
+               (sb-thread:signal-semaphore
+                start thread-count)))
+
+           (aggregates
+             (loop for thread in threads
+                   collect
+                   (sb-thread:join-thread thread :timeout 10)))
+
+           (aggregate (first aggregates)))
+
+      (assert ready-p ()
+              "Workers did not reach the start barrier.")
+
+      (dolist (result aggregates)
+        (when (typep result 'error)
+          (error result)))
+
+      ;; Exactly one aggregate was initialized.
+      (assert (= initialization-count 1))
+
+      (check-initialized-aggregate aggregate instance slotd)
+
+      ;; Every caller received the same aggregate.
+      (assert
+       (every (lambda (other)
+                (eq aggregate other))
+              aggregates))
+
+      ;; That aggregate is the published object.
+      (assert
+       (eq aggregate
+           (raw-aggregate-slot-value instance 'sfs)))
+
+      ;; Both access paths continue to agree.
+      (assert
+       (eq aggregate
+           (adhoc::slot-basket instance 'sfs)))
+
+      (assert
+       (eq aggregate
+           (adhoc::slot-basket instance slotd)))
+
+      ;; Verify normal use following concurrent publication.
+      (assert (eq aggregate (send instance sfs)))
+
+      (assert (typep (funcall aggregate 1) 'simple-foo))
+
+      t)))
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-array-aggregate-publication-1
+  ()
+  (dotimes (i 100)
+    (assert
+     (test-concurrent-aggregate-publication
+      'aggregate-test-1)))
+
+  (5am:is (or t)))
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-table-aggregate-publication-1
+  ()
+  (dotimes (i 100)
+    (assert
+     (test-concurrent-aggregate-publication
+      'aggregate-test-2)))
+
+  (5am:is (or t)))

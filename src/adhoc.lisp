@@ -1303,6 +1303,9 @@
 ;; slot basket is like slot-value except it returns the basket instead of the value
 ;; used in the constraint solver or for debugging purposes
 
+
+
+
 (defmethod slot-basket (instance (slot-name symbol))
   (let* ((class (class-of instance))
          (location (gethash slot-name (slot-locations class))))
@@ -1346,6 +1349,13 @@
                                (allocate-basket))
                          maybe-basket)))
                  maybe-basket)))))))
+
+(defmethod slot-basket ((instance adhoc-mixin) (slot-name symbol))
+  (let ((slotd
+          (get-slot-definition (class-of instance) slot-name)))
+    (if (typep slotd 'aggregate-component-definition-mixin)
+        (slot-basket instance slotd)
+        (call-next-method))))
 
 #+NOMORE
 (defmethod slot-basket (instance (slot-name symbol))
@@ -1414,6 +1424,22 @@
 (defmethod aggregate-class ((slotd array-aggregate-component-definition-mixin))
   (load-time-value (find-class 'array-aggregate)))
 
+(defmethod slot-basket (instance (slotd aggregate-component-definition-mixin))
+  (let ((location (slot-definition-location slotd)))
+    (bt:with-recursive-lock-held
+        ((slot-value instance 'inst-lock))
+      (let ((maybe-aggregate
+              (standard-instance-access-compat instance location)))
+        (if (eq +slot-unbound+ maybe-aggregate)
+            (setf (standard-instance-access instance location)
+                  (make-instance (aggregate-class slotd)
+                                 :root (slot-value instance 'root)
+                                 :root-lock (slot-value instance 'root-lock)
+                                 :superior instance
+                                 :component-definition slotd))
+            maybe-aggregate)))))
+
+#+NOMORE
 (defmethod slot-basket (instance (slotd aggregate-component-definition-mixin))
   (let ((location (slot-definition-location slotd)))
     (let ((maybe-aggregate (standard-instance-access-compat instance location)))
@@ -1744,6 +1770,16 @@
 
 
 (defmethod shared-initialize :before ((aggregate aggregate-mixin) slot-names
+				      &rest initargs &key &allow-other-keys)
+  (declare (ignore slot-names initargs))
+  (set-funcallable-instance-function
+   aggregate
+   (lambda (&rest indices)
+     (apply #'aggregate-lookup aggregate indices)))
+  (values))
+
+#+NOMORE
+(defmethod shared-initialize :before ((aggregate aggregate-mixin) slot-names
 				      &rest initargs &key instance location &allow-other-keys)
 									      
   (declare (ignore slot-names initargs))
@@ -1951,9 +1987,45 @@
     basket))
 
 (defun aggregate-lookup (aggregate &rest indices)
+  (bt:with-recursive-lock-held
+      ((slot-value aggregate 'root-lock))
+    (let ((basket (ensure-aggregate-member aggregate indices)))
+      (basket-value basket))))
+
+#+NOMORE
+(defun aggregate-lookup (aggregate &rest indices)
   (let ((basket (ensure-aggregate-member aggregate indices)))
     (basket-value basket)))
 
+(defun ensure-aggregate-member (aggregate indices)
+  (declare (type aggregate-mixin aggregate))
+  (bt:with-recursive-lock-held
+      ((slot-value aggregate 'root-lock))
+    (let* ((slotd (component-definition aggregate))
+           (basket
+             (get-aggregate-member-basket aggregate slotd indices)))
+      (declare (type basket basket))
+      (capture-direct-dependent aggregate basket)
+      (when (or (not (slot-boundp basket 'value))
+                (recompute? aggregate slotd indices))
+        (let ((child
+                (make-instance
+                 (with-dependee-advisement (aggregate slotd indices)
+                   (apply (type-function slotd)
+                          (superior aggregate)
+                          indices))
+                 :root (slot-value aggregate 'root)
+                 :root-lock (slot-value aggregate 'root-lock)
+                 :superior (slot-value aggregate 'superior)
+                 :component-definition slotd
+                 :aggregate aggregate
+                 :indices indices
+                 'provided-inputs
+                 (plist-keys (provided-inputs slotd)))))
+          (setf (slot-value basket 'value) child)))
+      basket)))
+
+#+NOMORE
 (defun ensure-aggregate-member (aggregate indices)
   (declare (type aggregate-mixin aggregate))
   (let* ((slotd (component-definition aggregate))
