@@ -2979,3 +2979,121 @@
        (= 3
           (length
            (send new-aggregate list-elements)))))))
+
+(5am:test circular-slot-evaluation-1
+    ()
+
+  (defobject circular-evaluation-object-1 ()
+    :attributes
+    ((a (the a))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-1)))
+
+    (5am:is
+     (equal
+      '(a a)
+
+      (handler-case
+          (progn
+            (the a)
+            nil)
+
+        (adhoc::circular-slot-evaluation (condition)
+          (mapcar
+           #'second
+           (adhoc::circular-evaluation-path condition))))))
+
+    (5am:is (null adhoc::%evaluation-stack%))))
+
+(5am:test circular-slot-evaluation-2
+    ()
+
+  (defobject circular-evaluation-object-2 ()
+    :attributes
+    ((a (the b))
+     (b (the c))
+     (c (the a))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-2)))
+
+    (5am:is
+     (equal
+      '(a b c a)
+
+      (handler-case
+          (progn
+            (the a)
+            nil)
+
+        (adhoc::circular-slot-evaluation (condition)
+          (mapcar
+           #'second
+           (adhoc::circular-evaluation-path condition))))))))
+
+(5am:test circular-slot-evaluation-3
+    ()
+
+  (defobject circular-evaluation-object-3 ()
+    :attributes
+    ((a
+      (without-dependency-capture
+        (the b)))
+     (b (the a))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-3)))
+
+    (5am:signals adhoc::circular-slot-evaluation
+      (the a))))
+
+(5am:test circular-slot-evaluation-4
+    ()
+
+  (defobject circular-evaluation-object-4 ()
+    :attributes
+    ((a :uncached (the b))
+     (b :uncached (the a))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-4)))
+
+    (5am:signals adhoc::circular-slot-evaluation
+      (the a))))
+
+(5am:test circular-slot-evaluation-5
+    ()
+
+  (defobject circular-evaluation-object-5 ()
+    :parameters
+    ((a (the b))
+     (b (the a))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-5)))
+
+    (5am:signals adhoc::circular-slot-evaluation
+      (the a))))
+
+(5am:test circular-slot-evaluation-6
+    ()
+
+  (defobject circular-evaluation-object-6 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (+ (the a) (the a)))))
+
+  (let ((self
+          (make-instance 'circular-evaluation-object-6)))
+
+    (5am:is (= 40 (the b)))
+    (5am:is (= 40 (the b)))
+    (5am:is (null adhoc::%evaluation-stack%))
+
+    (setf (the x) 15)
+
+    (5am:is (= 60 (the b)))))

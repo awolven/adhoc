@@ -1149,6 +1149,57 @@
 	(setf (standard-instance-access instance location)
 	      value))))
 
+(defvar %evaluation-stack% nil)
+
+(define-condition circular-slot-evaluation (error)
+  ((evaluation-path
+    :initarg :evaluation-path
+    :reader circular-evaluation-path))
+
+  (:report
+   (lambda (condition stream)
+     (format stream "Circular slot evaluation:")
+
+     (dolist (entry (circular-evaluation-path condition))
+       (destructuring-bind
+           (object slot-name indices) entry
+
+         (format stream "~%  ~S :: ~S"
+                 (class-name (class-of object))
+                 slot-name)
+
+         (when indices
+           (format stream " ~S" indices)))))))
+
+(defun same-slot-evaluation-p (a b)
+  (and (eq (first a) (first b))
+       (eq (second a) (second b))
+       (if (typep (first a) 'table-aggregate)
+           (equalp (third a) (third b))
+           (equal (third a) (third b)))))
+
+(defmacro with-slot-evaluation
+    ((object slot-name &optional indices) &body body)
+
+  (let ((evaluation (gensym "EVALUATION")))
+
+    `(let ((,evaluation
+             (list ,object ,slot-name ,indices)))
+
+       (when (member ,evaluation
+                     %evaluation-stack%
+                     :test #'same-slot-evaluation-p)
+
+         (error 'circular-slot-evaluation
+                :evaluation-path
+                (reverse
+                 (cons ,evaluation %evaluation-stack%))))
+
+       (let ((%evaluation-stack%
+               (cons ,evaluation %evaluation-stack%)))
+
+         ,@body))))
+
 (declaim (inline allocate-basket))
 (defun allocate-basket ()
   (let ((b (allocate-instance (load-time-value (find-class 'basket)))))
@@ -1539,7 +1590,8 @@
 
 (defmethod slot-value-using-class ((class adhoc-class) instance
 				   (slotd effective-ordinary-virtual-slot-definition))
-  (funcall (slot-value slotd 'getter) instance))
+  (with-slot-evaluation (instance (slot-definition-name slotd))
+    (funcall (slot-value slotd 'getter) instance)))
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
 					  (slotd effective-ordinary-virtual-slot-definition))
@@ -1602,17 +1654,8 @@
       (frob-dependents basket))
     (values)))
 
+
 (defparameter %dependent% nil)
-
-(defparameter %recompute% nil)
-
-(declaim (inline recompute?))
-(defun recompute? (object slotd indices)
-  (member (list object
-                (slot-definition-name slotd)
-                indices)
-          %recompute%
-          :test #'equal))
 
 
 (defmacro with-dependee-advisement
@@ -1620,11 +1663,7 @@
   `(let* ((%dependent%
             (list ,object
                   (slot-definition-name ,slotd)
-                  ,indices))
-          (%recompute%
-            (remove %dependent%
-                    %recompute%
-                    :test #'equal)))
+                  ,indices)))
      ,@body))
 
 
@@ -1678,55 +1717,75 @@
 
 
 
-
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin) (slotd attribute-function-mixin))
-  ;; we must capture any dependency coming from any attribute access which,
-  ;; in it's expression, somehow landed us here.
-  ;; however, we only need to send notification when we are actually evaluating any code, since that is the only time
-  ;; that any other attributes will be accessed, not during a cache fetch
-  ;; capture-direct-dependent and with-dependee-advisement perform these functions, respectively.
-  (let* ((basket (ensure-slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
+
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
+
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))
-	(setf (slot-value basket 'value)
-	      (with-dependee-advisement (instance slotd)
-		(funcall (attribute-function slotd) instance)))))
+
+      (unless (slot-boundp basket 'value)
+
+        (with-slot-evaluation
+            (instance (slot-definition-name slotd))
+
+          (setf (slot-value basket 'value)
+                (with-dependee-advisement (instance slotd)
+                  (funcall (attribute-function slotd)
+                           instance))))))
     basket))
+
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin) (slotd effective-modifiable-attribute-definition))
-  (let* ((basket (ensure-slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
+    
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
+      
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))
-	(setf (slot-value basket 'value)
-	      (funcall (validator slotd)
-		       (with-dependee-advisement (instance slotd)
-			 (funcall (attribute-function slotd) instance))))))
+      
+      (unless (slot-boundp basket 'value)
+	
+        (with-slot-evaluation
+            (instance (slot-definition-name slotd))
+	  
+          (setf (slot-value basket 'value)
+                (funcall
+		 (validator slotd)
+		 (with-dependee-advisement (instance slotd)
+		   (funcall (attribute-function slotd)
+                            instance)))))))
     basket))
+
 
 (defmethod ensure-slot-value ((class funcallable-adhoc-class) (aggregate aggregate-mixin) (slotd attribute-function-mixin))
-  (let* ((basket (ensure-slot-basket aggregate slotd)))
+  (let ((basket (ensure-slot-basket aggregate slotd)))
     (declare (type basket basket))
+
     (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
+
       (capture-direct-dependent aggregate basket)
-      (when (or (recompute? aggregate slotd nil)
-		(not (slot-boundp basket 'value)))
-	(setf (slot-value basket 'value)
-	      (with-dependee-advisement (aggregate slotd)
-		(funcall (attribute-function slotd) aggregate)))))
+
+      (unless (slot-boundp basket 'value)
+
+        (with-slot-evaluation
+            (aggregate (slot-definition-name slotd))
+
+          (setf (slot-value basket 'value)
+                (with-dependee-advisement (aggregate slotd)
+                  (funcall (attribute-function slotd)
+                           aggregate))))))
     basket))
 
-(defmethod slot-value-using-class ((class adhoc-class) instance
-				   (slotd effective-uncached-attribute-definition))
-  ;; uncached attributes don't capture any dependencies
-  ;; nor do they inform dependents of changes
-  ;; is this true?
-  (funcall (attribute-function slotd) instance))
+
+(defmethod slot-value-using-class ((class adhoc-class) instance (slotd effective-uncached-attribute-definition))
+
+  (with-slot-evaluation
+      (instance (slot-definition-name slotd))
+
+    (funcall (attribute-function slotd) instance)))
+
 
 (defmethod slot-boundp-using-class ((class adhoc-class) instance
 				    (slotd effective-uncached-attribute-definition))
@@ -1772,27 +1831,34 @@
   (loop for (key value) on plist by #'cddr
 	collect key))
 
-(defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
-			      (slotd component-definition-mixin))
-  (let* ((basket (ensure-slot-basket instance slotd)))
+(defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin) (slotd component-definition-mixin))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
+
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
+
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))    
-	(let ((child (make-instance 
-		      (with-dependee-advisement (instance slotd)
-			(funcall (class-spec-function slotd) instance))
-		      :root (slot-value instance 'root)
-		      :root-lock (slot-value instance 'root-lock)
-		      :superior instance
-		      :component-definition slotd
-		      'provided-inputs (plist-keys (provided-inputs slotd)))))
-	  (setf (slot-value basket 'value) child))))
+
+      (unless (slot-boundp basket 'value)
+
+        (with-slot-evaluation
+            (instance (slot-definition-name slotd))
+
+          (let ((child
+                  (make-instance
+                   (with-dependee-advisement (instance slotd)
+                     (funcall (class-spec-function slotd) instance))
+
+                   :root (slot-value instance 'root)
+                   :root-lock (slot-value instance 'root-lock)
+                   :superior instance
+                   :component-definition slotd
+                   'provided-inputs
+                   (plist-keys (provided-inputs slotd)))))
+
+            (setf (slot-value basket 'value) child)))))
+
     basket))
-
-
-
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd table-aggregate-component-definition-mixin))
@@ -1826,22 +1892,21 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
       (when (or (not (slot-boundp aggregate 'value))
-		(recompute? instance slotd nil))            
-	(setf (slot-value aggregate 'value)
-	      (make-array
-	       (with-dependee-advisement (instance slotd)
-		 (funcall (size-function slotd) instance))
-	       :initial-element +slot-unbound+))))
+		(recompute? instance slotd nil))
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+	  (setf (slot-value aggregate 'value)
+		(make-array
+		 (with-dependee-advisement (instance slotd)
+		   (funcall (size-function slotd) instance))
+		 :initial-element +slot-unbound+)))))
     aggregate))
 
 (defun ensure-aggregate-storage (aggregate)
   (declare (type aggregate-mixin aggregate))
 
-  (bt:with-recursive-lock-held
-      ((slot-value aggregate 'root-lock))
+  (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
 
     (let* ((instance (superior aggregate))
-
            (slot-name
              (slot-definition-name (component-definition aggregate))))
 
@@ -1865,42 +1930,42 @@
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))                  
-	(setf (slot-value basket 'value)
-	      (funcall
-	       (validator slotd)
-	       (flet ((unbound ()
-			(slot-unbound class instance (slot-definition-name slotd))))
-		 (let ((component-definition (component-definition instance))
-		       (initarg (first (slot-definition-initargs slotd))))
-		   (if component-definition
-		       (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
-								    (slot-value instance 'indices))))
-			 (labels ((has-descending? (instance slot-name)
-				    (if (member slot-name (slot-value (class-of instance)
-								      'effective-descending-attributes)
-						:test #'eq)
-					(slot-value instance slot-name)
-					(if (superior instance)
-					    (has-descending? (superior instance) slot-name)
-					    (unbound))))
-				  (normal-lookup ()
-				    (let ((input-function (getf provided-input-function-plist initarg)))
-				      (if input-function
-					  (with-dependee-advisement (instance slotd)
-					    (funcall input-function (superior instance) instance))
-					  (has-descending? (superior instance) (slot-definition-name slotd))))))
-			   (let ((plist-function (getf provided-input-function-plist :@)))
-			     (if plist-function
-				 (let ((plist (with-dependee-advisement (instance slotd)
-						(funcall plist-function (superior instance) instance))))
-				   (let ((result (getf plist initarg +slot-unbound+)))
-				     (if (eq result +slot-unbound+)
-					 (normal-lookup)
-					 result)))
-				 (normal-lookup)))))
-		       (unbound))))))))
+      (unless (slot-boundp basket 'value)
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+	  (setf (slot-value basket 'value)
+		(funcall
+		 (validator slotd)
+		 (flet ((unbound ()
+			  (slot-unbound class instance (slot-definition-name slotd))))
+		   (let ((component-definition (component-definition instance))
+			 (initarg (first (slot-definition-initargs slotd))))
+		     (if component-definition
+			 (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
+								      (slot-value instance 'indices))))
+			   (labels ((has-descending? (instance slot-name)
+				      (if (member slot-name (slot-value (class-of instance)
+									'effective-descending-attributes)
+						  :test #'eq)
+					  (slot-value instance slot-name)
+					  (if (superior instance)
+					      (has-descending? (superior instance) slot-name)
+					      (unbound))))
+				    (normal-lookup ()
+				      (let ((input-function (getf provided-input-function-plist initarg)))
+					(if input-function
+					    (with-dependee-advisement (instance slotd)
+					      (funcall input-function (superior instance) instance))
+					    (has-descending? (superior instance) (slot-definition-name slotd))))))
+			     (let ((plist-function (getf provided-input-function-plist :@)))
+			       (if plist-function
+				   (let ((plist (with-dependee-advisement (instance slotd)
+						  (funcall plist-function (superior instance) instance))))
+				     (let ((result (getf plist initarg +slot-unbound+)))
+				       (if (eq result +slot-unbound+)
+					   (normal-lookup)
+					   result)))
+				   (normal-lookup)))))
+			 (unbound)))))))))
     basket))
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
@@ -1909,35 +1974,35 @@
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))                  
-	(setf (slot-value basket 'value)
-	      (funcall
-	       (validator slotd)
-	       (flet ((get-toplevel ()
-			(with-dependee-advisement (instance slotd)
-			  (funcall (attribute-function slotd) instance))))
-		 (let ((component-definition (component-definition instance))
-		       (initarg (first (slot-definition-initargs slotd))))
-		   (if component-definition
-		       (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
-								    (slot-value instance 'indices))))
-			 (flet ((normal-lookup ()
-				  (let ((input-function (getf provided-input-function-plist initarg)))
-				    (if input-function
-					(with-dependee-advisement (instance slotd)
-					  (funcall input-function (superior instance) instance))
-					(get-toplevel)))))
-			   (let ((plist-function (getf provided-input-function-plist :@)))
-			     (if plist-function
-				 (let ((plist (with-dependee-advisement (instance slotd)
-						(funcall plist-function (superior instance) instance))))
-				   (let ((result (getf plist initarg +slot-unbound+)))
-				     (if (eq result +slot-unbound+)
-					 (normal-lookup)
-					 result)))
-				 (normal-lookup)))))
-		       (get-toplevel))))))))
+      (unless (slot-boundp basket 'value)
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+	  (setf (slot-value basket 'value)
+		(funcall
+		 (validator slotd)
+		 (flet ((get-toplevel ()
+			  (with-dependee-advisement (instance slotd)
+			    (funcall (attribute-function slotd) instance))))
+		   (let ((component-definition (component-definition instance))
+			 (initarg (first (slot-definition-initargs slotd))))
+		     (if component-definition
+			 (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
+								      (slot-value instance 'indices))))
+			   (flet ((normal-lookup ()
+				    (let ((input-function (getf provided-input-function-plist initarg)))
+				      (if input-function
+					  (with-dependee-advisement (instance slotd)
+					    (funcall input-function (superior instance) instance))
+					  (get-toplevel)))))
+			     (let ((plist-function (getf provided-input-function-plist :@)))
+			       (if plist-function
+				   (let ((plist (with-dependee-advisement (instance slotd)
+						  (funcall plist-function (superior instance) instance))))
+				     (let ((result (getf plist initarg +slot-unbound+)))
+				       (if (eq result +slot-unbound+)
+					   (normal-lookup)
+					   result)))
+				   (normal-lookup)))))
+			 (get-toplevel)))))))))
     basket))
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
@@ -1946,54 +2011,54 @@
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))
-	(setf (slot-value basket 'value)
-	      (funcall
-	       (validator slotd)
-	       (flet ((get-toplevel ()
-			(with-dependee-advisement (instance slotd)
-			  (funcall (attribute-function slotd) instance))))
-		 (let ((component-definition (component-definition instance))
-		       (initarg (first (slot-definition-initargs slotd))))
-		   (if component-definition
-		       (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
-								    (slot-value instance 'indices))))
-			 (labels ((has-descending? (instance slot-name)
-				    (if (member slot-name
-						(slot-value
-						 (class-of instance)
-						 'effective-descending-attributes) :test #'eq)
-					(slot-value instance slot-name)
-					(if (superior instance)
-					    (has-descending? (superior instance) slot-name)
-					    (get-toplevel))))
-				  (normal-lookup ()
-				    (let* ((input-function (getf provided-input-function-plist initarg)))
-				      (if input-function
-					  (with-dependee-advisement (instance slotd)
-					    (funcall input-function (superior instance) instance))
-					  (has-descending? (superior instance) (slot-definition-name slotd)))))
-				  (answers-message? (instance message)
-				    (if (slot-exists-p instance message)
-					instance
-					(when (superior instance)
-					  (answers-message? (superior instance) message)))))
-			   (let* ((slotd-name (slot-definition-name slotd))
-				  (ancestor (answers-message? (superior instance) slotd-name)))
-			     (if ancestor
-				 (slot-value ancestor slotd-name)
-				 (let ((plist-function (getf provided-input-function-plist :@)))
-				   (if plist-function
-				       (let ((plist (with-dependee-advisement
-							(instance slotd)
-						      (funcall plist-function (superior instance) instance))))
-					 (let ((result (getf plist initarg +slot-unbound+)))
-					   (if (eq result +slot-unbound+)
-					       (normal-lookup)
-					       result)))
-				       (normal-lookup)))))))
-		       (get-toplevel))))))))
+      (unless (slot-boundp basket 'value)
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+	  (setf (slot-value basket 'value)
+		(funcall
+		 (validator slotd)
+		 (flet ((get-toplevel ()
+			  (with-dependee-advisement (instance slotd)
+			    (funcall (attribute-function slotd) instance))))
+		   (let ((component-definition (component-definition instance))
+			 (initarg (first (slot-definition-initargs slotd))))
+		     (if component-definition
+			 (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
+								      (slot-value instance 'indices))))
+			   (labels ((has-descending? (instance slot-name)
+				      (if (member slot-name
+						  (slot-value
+						   (class-of instance)
+						   'effective-descending-attributes) :test #'eq)
+					  (slot-value instance slot-name)
+					  (if (superior instance)
+					      (has-descending? (superior instance) slot-name)
+					      (get-toplevel))))
+				    (normal-lookup ()
+				      (let* ((input-function (getf provided-input-function-plist initarg)))
+					(if input-function
+					    (with-dependee-advisement (instance slotd)
+					      (funcall input-function (superior instance) instance))
+					    (has-descending? (superior instance) (slot-definition-name slotd)))))
+				    (answers-message? (instance message)
+				      (if (slot-exists-p instance message)
+					  instance
+					  (when (superior instance)
+					    (answers-message? (superior instance) message)))))
+			     (let* ((slotd-name (slot-definition-name slotd))
+				    (ancestor (answers-message? (superior instance) slotd-name)))
+			       (if ancestor
+				   (slot-value ancestor slotd-name)
+				   (let ((plist-function (getf provided-input-function-plist :@)))
+				     (if plist-function
+					 (let ((plist (with-dependee-advisement
+							  (instance slotd)
+							(funcall plist-function (superior instance) instance))))
+					   (let ((result (getf plist initarg +slot-unbound+)))
+					     (if (eq result +slot-unbound+)
+						 (normal-lookup)
+						 result)))
+					 (normal-lookup)))))))
+			 (get-toplevel)))))))))
     basket))
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
@@ -2002,33 +2067,33 @@
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))
-	(setf (slot-value basket 'value)
-	      (funcall
-	       (validator slotd)
-	       (let ((component-definition (component-definition instance))
-		     (slotd-name (slot-definition-name slotd))
-		     (initarg (first (slot-definition-initargs slotd))))
-		 (if component-definition
-		     (labels ((answer-locally ()
-				(let* ((provided-input-function-plist (apply #'provided-inputs component-definition
-									     (slot-value instance 'indices)))
-				       (input-function (getf provided-input-function-plist initarg)))
-				  (if input-function
-				      (with-dependee-advisement (instance slotd)
-					(funcall input-function (superior instance) instance))
-				      (slot-unbound class instance slotd-name))))
-			      (answers-message? (instance message)
-				(if (slot-exists-p instance message)
-				    instance
-				    (when (superior instance)
-				      (answers-message? (superior instance) message)))))
-		       (let ((ancestor (answers-message? (superior instance) slotd-name)))
-			 (if ancestor
-			     (slot-value ancestor slotd-name)
-			     (answer-locally))))
-		     (slot-unbound class instance slotd-name)))))))
+      (unless (slot-boundp basket 'value)
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+	  (setf (slot-value basket 'value)
+		(funcall
+		 (validator slotd)
+		 (let ((component-definition (component-definition instance))
+		       (slotd-name (slot-definition-name slotd))
+		       (initarg (first (slot-definition-initargs slotd))))
+		   (if component-definition
+		       (labels ((answer-locally ()
+				  (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
+									       (slot-value instance 'indices)))
+					 (input-function (getf provided-input-function-plist initarg)))
+				    (if input-function
+					(with-dependee-advisement (instance slotd)
+					  (funcall input-function (superior instance) instance))
+					(slot-unbound class instance slotd-name))))
+				(answers-message? (instance message)
+				  (if (slot-exists-p instance message)
+				      instance
+				      (when (superior instance)
+					(answers-message? (superior instance) message)))))
+			 (let ((ancestor (answers-message? (superior instance) slotd-name)))
+			   (if ancestor
+			       (slot-value ancestor slotd-name)
+			       (answer-locally))))
+		       (slot-unbound class instance slotd-name))))))))
     basket))
 
 
@@ -2039,35 +2104,43 @@
     (let ((basket (ensure-aggregate-member aggregate indices)))
       (basket-value basket))))
 
-
-
 (defun ensure-aggregate-member (aggregate indices)
   (declare (type aggregate-mixin aggregate))
-  (bt:with-recursive-lock-held
-      ((slot-value aggregate 'root-lock))
+
+  (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
+
     (let* ((slotd (component-definition aggregate))
            (basket
              (get-aggregate-member-basket aggregate slotd indices)))
       (declare (type basket basket))
+
       (capture-direct-dependent aggregate basket)
-      (when (or (not (slot-boundp basket 'value))
-                (recompute? aggregate slotd indices))
-        (let ((child
-                (make-instance
-                 (with-dependee-advisement (aggregate slotd indices)
-                   (apply (type-function slotd)
-                          (superior aggregate)
-                          indices))
-                 :root (slot-value aggregate 'root)
-                 :root-lock (slot-value aggregate 'root-lock)
-                 :superior (slot-value aggregate 'superior)
-                 :component-definition slotd
-                 :aggregate aggregate
-                 :indices indices
-                 'provided-inputs
-                 (plist-keys (provided-inputs slotd)))))
-          (setf (slot-value basket 'value) child)))
+
+      (unless (slot-boundp basket 'value)
+
+        (with-slot-evaluation
+            (aggregate (slot-definition-name slotd) indices)
+
+          (let ((child (make-instance
+			(with-dependee-advisement
+			    (aggregate slotd indices)
+
+			  (apply (type-function slotd)
+				 (superior aggregate) indices))
+
+			:root (slot-value aggregate 'root)
+			:root-lock (slot-value aggregate 'root-lock)
+			:superior (slot-value aggregate 'superior)
+			:component-definition slotd
+			:aggregate aggregate
+			:indices indices
+			'provided-inputs
+			(plist-keys (provided-inputs slotd)))))
+
+            (setf (slot-value basket 'value) child))))
+
       basket)))
+
 
 
 
@@ -2315,10 +2388,8 @@
     (labels
         ((visit-basket (basket)
 
-           (dolist
-               (dependent
-                 (prog1 (dependents basket)
-                   (setf (dependents basket) nil)))
+           (dolist (dependent (prog1 (dependents basket)
+				(setf (dependents basket) nil)))
 
              (unless (gethash dependent seen)
 
@@ -2328,16 +2399,14 @@
                    (object slot-name indices) dependent
 
                  (let ((dependent-basket
-                         (find-existing-dependent-basket
-                          object slot-name indices)))
+                         (find-existing-dependent-basket object slot-name indices)))
 
                    (when dependent-basket
 
                      (if (and
                           (not indices)
                           (typep
-                           (resolve-dependent-slot-definition
-                            object slot-name)
+                           (resolve-dependent-slot-definition object slot-name)
                            'input-definition-mixin))
 
                          (push dependent inputs)
@@ -2370,7 +2439,8 @@
 	   (normal-lookup (provided-inputs)
 	     (let ((input-function (getf provided-inputs slot-name)))
 	       (if input-function ;; pseudo inputs
-		   (funcall input-function (superior instance) instance)
+		   (with-slot-evaluation (instance slot-name)
+		     (funcall input-function (superior instance) instance))
 		   (has-descending? (superior instance) slot-name)))))
 
     (let ((component-definition (component-definition instance)))
@@ -3488,32 +3558,32 @@
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? instance slotd nil))
-      	(setf (slot-value basket 'value)
-	      (flet ((get-toplevel ()
-		       (if (attribute-function slotd)
-			   (coerce (funcall (attribute-function slotd) instance) 'double-float)
-			   0.0d0)))
-		(let ((component-definition (component-definition instance))
-		      (initarg (first (slot-definition-initargs slotd))))
-		  (if component-definition
-		      (let* ((provided-input-function-plist (apply #'provided-inputs component-definition
-								   (slot-value instance 'indices))))
-			(flet ((normal-lookup ()
-				 (let ((input-function (getf provided-input-function-plist initarg)))
-				   (if input-function
-				       (coerce (funcall input-function (superior instance) instance) 'double-float)
-				       (get-toplevel)))))
-			  (let ((plist-function (getf provided-input-function-plist :@)))
-			    (if plist-function
-				(let ((plist (funcall plist-function (superior instance) instance)))
-				  (let ((result (getf plist initarg +slot-unbound+)))
-				    (if (eq result +slot-unbound+)
-					(normal-lookup)
-					(coerce result 'double-float))))
-				(normal-lookup)))))
-		      (get-toplevel)))))))
+      (unless (slot-boundp basket 'value)
+	(with-slot-evaluation (instance (slot-definition-name slotd))
+      	  (setf (slot-value basket 'value)
+		(flet ((get-toplevel ()
+			 (if (attribute-function slotd)
+			     (coerce (funcall (attribute-function slotd) instance) 'double-float)
+			     0.0d0)))
+		  (let ((component-definition (component-definition instance))
+			(initarg (first (slot-definition-initargs slotd))))
+		    (if component-definition
+			(let* ((provided-input-function-plist (apply #'provided-inputs component-definition
+								     (slot-value instance 'indices))))
+			  (flet ((normal-lookup ()
+				   (let ((input-function (getf provided-input-function-plist initarg)))
+				     (if input-function
+					 (coerce (funcall input-function (superior instance) instance) 'double-float)
+					 (get-toplevel)))))
+			    (let ((plist-function (getf provided-input-function-plist :@)))
+			      (if plist-function
+				  (let ((plist (funcall plist-function (superior instance) instance)))
+				    (let ((result (getf plist initarg +slot-unbound+)))
+				      (if (eq result +slot-unbound+)
+					  (normal-lookup)
+					  (coerce result 'double-float))))
+				  (normal-lookup)))))
+			(get-toplevel))))))))
     basket))
 
 (defun parse-parameters-section (class-name section)
