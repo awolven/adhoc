@@ -1845,3 +1845,201 @@
       'aggregate-test-2)))
 
   (5am:is (or t)))
+
+
+(5am:test cross-instance-children-redefinition-1
+  ()
+
+  (defobject children-redefinition-leaf ())
+
+  (defobject children-redefinition-example ()
+    :components
+    ((a :type 'children-redefinition-leaf)))
+
+  (defobject children-redefinition-container ()
+    :components
+    ((example :type 'children-redefinition-example))
+    :attributes
+    ((child-count (length (the example children)))))
+
+  (let ((instance
+          (make-instance 'children-redefinition-container)))
+
+    ;; Compute and cache CHILD-COUNT.
+
+    (5am:is (= 1 (send instance child-count)))
+
+    ;; Add a component to the subordinate object's class.
+
+    (defobject children-redefinition-example ()
+      :components
+      ((a :type 'children-redefinition-leaf)
+       (b :type 'children-redefinition-leaf)))
+
+    ;; Access CHILD-COUNT without first accessing EXAMPLE
+    ;; or triggering its instance update explicitly.
+
+    (5am:is (= 2 (send instance child-count)))
+
+    ;; Remove a component.
+
+    (defobject children-redefinition-example ()
+      :components
+      ((b :type 'children-redefinition-leaf)))
+
+    (5am:is (= 1 (send instance child-count)))
+
+    ;; Remove all components.
+
+    (defobject children-redefinition-example ())
+
+    (5am:is (= 0 (send instance child-count)))
+
+    ;; Add a component to the previously empty class.
+
+    (defobject children-redefinition-example ()
+      :components
+      ((c :type 'children-redefinition-leaf)))
+
+    (5am:is (= 1 (send instance child-count)))))
+
+(5am:test cross-instance-attribute-redefinition-1
+  ()
+
+  (defobject attribute-redefinition-subordinate ()
+    :inputs
+    ((x 10))
+    :attributes
+    ((product (* (the x) 2))))
+
+  (defobject attribute-redefinition-container ()
+    :components
+    ((subordinate :type 'attribute-redefinition-subordinate))
+    :attributes
+    ((result (+ (the subordinate product) 1))))
+
+  (let ((instance
+          (make-instance 'attribute-redefinition-container)))
+
+    ;; Compute and cache RESULT.
+
+    (5am:is (= 21 (send instance result)))
+
+    ;; Establish an explicitly set input value on the subordinate.
+
+    (setf (slot-value (send instance subordinate) 'x) 15)
+
+    ;; Verify ordinary cross-instance dependency propagation.
+
+    (5am:is (= 31 (send instance result)))
+
+    ;; Redefine the subordinate class without changing its
+    ;; instance slot layout.
+
+    (defobject attribute-redefinition-subordinate ()
+      :inputs
+      ((x 10))
+      :attributes
+      ((product (* (the x) 3))))
+
+    ;; Access RESULT without first accessing SUBORDINATE.
+
+    (5am:is (= 46 (send instance result)))
+
+    ;; Redefine the subordinate class again.
+
+    (defobject attribute-redefinition-subordinate ()
+      :inputs
+      ((x 10))
+      :attributes
+      ((product (* (the x) 4))))
+
+    (5am:is (= 61 (send instance result)))
+
+    ;; Verify preservation of explicitly set inputs.
+
+    (5am:is (= 15 (send instance subordinate x)))
+
+    ;; Verify that ordinary dependency propagation continues
+    ;; to work following class redefinition.
+
+    (setf (slot-value (send instance subordinate) 'x) 20)
+
+    (5am:is (= 81 (send instance result)))))
+
+(5am:test class-redefinition-basket-preservation-1
+  ()
+
+  (defobject basket-preservation-subordinate ()
+    :inputs
+    ((x 10))
+    :attributes
+    ((product (* (the x) 2))))
+
+  (defobject basket-preservation-container ()
+    :components
+    ((subordinate :type 'basket-preservation-subordinate))
+    :attributes
+    ((result (+ (the subordinate product) 1))
+     (final-result (+ (the result) 100))))
+
+  (let ((instance
+          (make-instance 'basket-preservation-container)))
+
+    (5am:is (= 121 (send instance final-result)))
+
+    (let ((result-basket
+            (adhoc::slot-basket instance 'result))
+          (final-result-basket
+            (adhoc::slot-basket instance 'final-result)))
+
+      (defobject basket-preservation-subordinate ()
+        :inputs
+        ((x 10))
+        :attributes
+        ((product (* (the x) 3))))
+
+      ;; Class-level invalidation must unbind both baskets.
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp final-result-basket 'adhoc::value)))
+
+      ;; This triggers lazy updating of the subordinate
+      ;; during recomputation of both attributes.
+
+      (5am:is (= 131 (send instance final-result)))
+
+      ;; Neither basket should have been discarded.
+
+      (5am:is
+       (eq result-basket
+           (adhoc::slot-basket instance 'result)))
+
+      (5am:is
+       (eq final-result-basket
+           (adhoc::slot-basket instance 'final-result)))
+
+      ;; Both results should have been published successfully.
+
+      (5am:is
+       (= 31 (adhoc::basket-value result-basket)))
+
+      (5am:is
+       (= 131 (adhoc::basket-value final-result-basket)))
+
+      ;; Verify that subsequent ordinary dependency
+      ;; propagation still works.
+
+      (setf (slot-value (send instance subordinate) 'x)
+            20)
+
+      (5am:is
+       (not (slot-boundp result-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp final-result-basket 'adhoc::value)))
+
+      (5am:is (= 161 (send instance final-result))))))

@@ -769,13 +769,40 @@
 	  #'(lambda (object)
 	      (funcall attribute-method-function next-emfun object)))))))
 
+(defun make-class-dependents-table ()
+  (trivial-garbage:make-weak-hash-table
+   :test #'eq
+   :weakness :key))
+
 (defclass adhoc-class (standard-class)
-  ((direct-descending-attributes :initform nil :reader direct-descending-attributes :initarg :direct-descending-attributes)
-   (effective-descending-attributes :initform nil :accessor effective-descending-attributes)
-   (component-eslotds :initform nil :accessor component-eslotds)
-   (hidden-component-eslotds :initform nil :accessor hidden-component-eslotds)
-   (slot-locations :initform (make-hash-table) :accessor slot-locations)
-   (children-dependents :initform nil :accessor children-dependents)))
+  ((direct-descending-attributes
+    :initform nil
+    :reader direct-descending-attributes
+    :initarg :direct-descending-attributes)
+   
+   (effective-descending-attributes
+    :initform nil
+    :accessor effective-descending-attributes)
+   
+   (component-eslotds
+    :initform nil
+    :accessor component-eslotds)
+   
+   (hidden-component-eslotds
+    :initform nil
+    :accessor hidden-component-eslotds)
+   
+   (slot-locations
+    :initform (make-hash-table)
+    :accessor slot-locations)
+
+   (class-dependents
+    :initform (make-class-dependents-table)
+    :reader class-dependents)
+   
+   (class-dependents-lock
+    :initform (bt:make-lock "class dependents lock")
+    :reader class-dependents-lock)))
 
 (defmethod validate-superclass ((c1 adhoc-class) (c2 standard-class))
   t)
@@ -1300,11 +1327,214 @@
            (sb-thread:barrier (:memory)
              ,existing)))))
 
+(defun take-class-dependents (class)
+  (bt:with-lock-held ((class-dependents-lock class))
+    (let ((result nil)
+          (table (class-dependents class)))
+
+      (maphash
+       (lambda (object entries)
+         (dolist (entry entries)
+           (destructuring-bind (slot-name indices) entry
+             (push (list object slot-name indices)
+                   result))))
+       table)
+
+      (clrhash table)
+
+      result)))
+
+(defun restore-class-dependents (class entries)
+  (dolist (entry entries)
+    (destructuring-bind (object slot-name indices) entry
+      (register-class-dependent
+       class object slot-name indices)))
+  (values))
+
+(defun affected-adhoc-classes (class)
+  (let ((seen (make-hash-table :test #'eq))
+        (result nil))
+
+    (labels ((visit (class)
+               (unless (gethash class seen)
+                 (setf (gethash class seen) t)
+
+                 (when (typep class 'adhoc-class)
+                   (push class result))
+
+                 (dolist (subclass
+                           (class-direct-subclasses class))
+                   (visit subclass)))))
+
+      (visit class))
+
+    result))
+
+(defun invalidate-class-dependents (class)
+  (let ((snapshots nil)
+        (by-root-lock (make-hash-table :test #'eq))
+        (completed-p nil))
+
+    (unwind-protect
+         (progn
+
+           (dolist (affected-class
+                     (affected-adhoc-classes class))
+
+             (let ((entries
+                     (take-class-dependents affected-class)))
+
+               (push (cons affected-class entries)
+                     snapshots)
+
+               (dolist (entry entries)
+                 (let ((lock
+                         (slot-value (car entry) 'root-lock)))
+
+                   (push entry
+                         (gethash lock by-root-lock))))))
+
+           (maphash
+            (lambda (lock entries)
+              (bt:with-recursive-lock-held (lock)
+                (invalidate-class-dependent-baskets
+                 entries)))
+            by-root-lock)
+
+           (setf completed-p t))
+
+      (unless completed-p
+        (dolist (snapshot snapshots)
+          (restore-class-dependents
+           (car snapshot)
+           (cdr snapshot))))))
+
+  (values))
+
+(defun invalidate-class-dependent-baskets (entries)
+  (let ((baskets
+          (collect-class-dependent-baskets entries)))
+
+    (dolist (basket baskets)
+
+      (setf (dependents basket) nil)
+
+      (unless (and (typep basket 'basket)
+                   (eq (basket-status basket) :set))
+
+        (slot-makunbound basket 'value))))
+
+  (values))
+
+(defun collect-class-dependent-baskets (entries)
+  (let ((seen (make-hash-table :test #'eq))
+        (result nil))
+
+    (labels
+        ((visit-dependent (object slot-name indices)
+           (let ((basket
+                   (find-existing-dependent-basket
+                    object slot-name indices)))
+             (when basket
+               (visit-basket basket))))
+
+         (visit-basket (basket)
+           (unless (gethash basket seen)
+
+             (setf (gethash basket seen) t)
+
+             (push basket result)
+
+             ;; Traverse the ordinary dependency graph.
+             (dolist (dependent (dependents basket))
+               (destructuring-bind
+                   (object slotd indices) dependent
+                 (visit-dependent
+                  object
+                  (slot-definition-name slotd)
+                  indices)))
+
+             ;; If aggregate storage will be invalidated,
+             ;; also process dependencies on its members.
+             (when (and (typep basket 'aggregate-mixin)
+                        (slot-boundp basket 'value))
+
+               (let ((storage (slot-value basket 'value)))
+                 (etypecase storage
+                   (hash-table
+                    (dolist
+                        (member-basket
+                          (loop for b being the hash-values
+                                  of storage
+                                collect b))
+                      (when (typep member-basket 'basket)
+                        (visit-basket member-basket))))
+
+                   (array
+                    (dotimes (i (array-total-size storage))
+                      (let ((member-basket
+                              (row-major-aref storage i)))
+                        (when (typep member-basket 'basket)
+                          (visit-basket member-basket)))))))))))
+
+      (dolist (entry entries)
+        (apply #'visit-dependent entry)))
+
+    result))
+
+(defun find-existing-dependent-basket
+    (object slot-name indices)
+
+  (cond
+    (indices
+     (when (and (typep object 'aggregate-mixin)
+                (slot-boundp object 'value))
+
+       (let* ((storage (slot-value object 'value))
+              (maybe-basket
+                (etypecase storage
+                  (hash-table
+                   (gethash indices storage))
+
+                  (array
+                   (when (apply #'array-in-bounds-p
+                                storage indices)
+                     (apply #'aref storage indices))))))
+
+         (when (typep maybe-basket 'basket)
+           maybe-basket))))
+
+    (t
+     ;; Access an ordinary slot before using raw instance
+     ;; locations, allowing any pending CLOS instance update
+     ;; to take place.
+     (slot-value object 'root-lock)
+
+     (let* ((class (class-of object))
+            (slotd (get-slot-definition class slot-name)))
+
+       (when (and slotd
+                  (eq (slot-definition-allocation slotd)
+                      :instance))
+
+         (let ((location (slot-definition-location slotd)))
+
+           (when (integerp location)
+
+             (let ((maybe-basket
+                     (if (typep class
+                                'funcallable-standard-class)
+                         (funcallable-standard-instance-access
+                          object location)
+                         (standard-instance-access-compat
+                          object location))))
+
+               (when (or (typep maybe-basket 'basket)
+                         (typep maybe-basket 'aggregate-mixin))
+                 maybe-basket)))))))))
+
 ;; slot basket is like slot-value except it returns the basket instead of the value
 ;; used in the constraint solver or for debugging purposes
-
-
-
 
 (defmethod slot-basket (instance (slot-name symbol))
   (let* ((class (class-of instance))
@@ -1426,8 +1656,7 @@
 
 (defmethod slot-basket (instance (slotd aggregate-component-definition-mixin))
   (let ((location (slot-definition-location slotd)))
-    (bt:with-recursive-lock-held
-        ((slot-value instance 'inst-lock))
+    (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
       (let ((maybe-aggregate
               (standard-instance-access-compat instance location)))
         (if (eq +slot-unbound+ maybe-aggregate)
@@ -1619,14 +1848,52 @@
 	  (%recompute% (remove %dependent% %recompute% :test #'equal)))
      ,@body))
 
+#+NOMORE
 (defmacro capture-direct-dependent (instance basket)
   `(when (and %dependent% (eq (slot-value ,instance 'root) (slot-value (car %dependent%) 'root)))
      ;; only capture the dependent if the dependent and the instance are in the same tree.
      (pushnew %dependent% (dependents ,basket) :test #'equal)))
 
+(defmacro capture-direct-dependent (instance basket)
+  (let ((object (gensym "OBJECT")))
+    `(when %dependent%
+       (let ((,object ,instance))
+         (when (eq (slot-value ,object 'root)
+                   (slot-value (car %dependent%) 'root))
+
+           (pushnew %dependent%
+                    (dependents ,basket)
+                    :test #'equal)
+
+           (cond
+             ((typep ,object 'aggregate-mixin)
+              (capture-class-dependent
+               (class-of (superior ,object))))
+
+             ((not (eq ,object (car %dependent%)))
+              (capture-class-dependent
+               (class-of ,object)))))))))
+
 (defmacro without-dependency-capture (&body body)
   `(let ((%dependent% nil))
      ,@body))
+
+(defun register-class-dependent (class object slot-name indices)
+  (bt:with-lock-held ((class-dependents-lock class))
+    (pushnew (list slot-name indices)
+             (gethash object (class-dependents class))
+             :test #'equal))
+  (values))
+
+(defun capture-class-dependent (class)
+  (when (and %dependent% (typep class 'adhoc-class))
+    (destructuring-bind (object slotd indices) %dependent%
+      (register-class-dependent
+       class
+       object
+       (slot-definition-name slotd)
+       indices)))
+  (values))
 
 (defmethod slot-value-using-class ((class adhoc-class) instance (slotd effective-basic-attribute-definition-mixin))
   (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
@@ -2322,18 +2589,21 @@
 
 
 (defmethod get-object-children ((object adhoc-mixin))
+  (let ((class (class-of object)))
+
+    (capture-class-dependent class)
+
+    (loop for eslotd in (component-eslotds class)
+          append
+          (let ((c (slot-value-using-class
+                    class object eslotd)))
+            (if (typep c 'aggregate-mixin)
+                (send c list-elements)
+                (list c))))))
+
+#+NOMORE
+(defmethod get-object-children ((object adhoc-mixin))
   (let* ((class (class-of object)))
-    ;; get-object-children can be called at any time and depends on
-    ;; the class metaobject being up-to-date
-    ;; finalize-inheritance is what normally ensures a class metaobject
-    ;; is ready to go for instance access
-    ;; but the actual finalize-inheritance will call make-instances-obsolete
-    ;; this would then force an update-instance-for-redefined class for slot-value to work
-    ;; but adhoc's update-instance-for-redefined-class blows away generative data such as children
-    ;; so using finalize-inheritance here would cause the child objects to be recomputed on every
-    ;; call to get-object-children.
-    ;; so what we need is to finalize the appropriate adhoc-class object stuff, without calling make-instances-obsolete
-    #+NOTNOW(finalize-inheritance-lite class)
     ;; if we entered here from an update-instance-for-redefined-class method, the make-instances-obsolete machinery
     ;; has already been processed, and this function should demand-recompute the children
     (when %dependent%
@@ -2345,6 +2615,20 @@
 			 (send c list-elements)
 			 (list c)))))))
 
+(defmethod get-hidden-children ((object adhoc-mixin))
+  (let ((class (class-of object)))
+
+    (capture-class-dependent class)
+
+    (loop for eslotd in (hidden-component-eslotds class)
+          append
+          (let ((c (slot-value-using-class
+                    class object eslotd)))
+            (if (typep c 'aggregate-mixin)
+                (send c list-elements)
+                (list c))))))
+
+#+NIL
 (defmethod get-hidden-children ((object adhoc-mixin))
   (let* ((class (class-of object)))
     #+NOTNOW(finalize-inheritance-lite class)
@@ -2828,6 +3112,10 @@
   class)
 
 (defun ensure-adhoc-class (name old &rest initargs)
+
+  (when old
+    (invalidate-class-dependents old))
+
   (prog1 (apply #'ensure-class name initargs)
     (when old
       (make-instances-obsolete-recursively old))))
@@ -2894,6 +3182,71 @@
   (declare (ignore initargs))
   (let ((original-krma-scene-object nil))
     (labels ((unbind-dependent (object new-slotd old-slotd)
+  (declare (ignore old-slotd))
+
+  (let ((location (slot-definition-location new-slotd)))
+
+    (when (integerp location)
+
+      (let ((maybe-basket
+              (if (typep (class-of object)
+                         'funcallable-standard-class)
+                  (funcallable-standard-instance-access
+                   object location)
+                  (standard-instance-access-compat
+                   object location))))
+
+        (when (and
+               (or (typep maybe-basket 'basket)
+                   (typep maybe-basket 'aggregate-mixin))
+               (slot-boundp maybe-basket 'value))
+
+          ;; Preserve explicitly set values.
+          (unless
+              (and
+               (typep maybe-basket 'basket)
+               (typep new-slotd 'settable-slot-definition-mixin)
+               (eq :set (basket-status maybe-basket)))
+
+            (if (typep (class-of object)
+                       'funcallable-standard-class)
+                (setf (funcallable-standard-instance-access
+                       object location)
+                      +slot-unbound+)
+                (setf (standard-instance-access-compat
+                       object location)
+                      +slot-unbound+))
+
+            (let ((dependents (dependents maybe-basket)))
+
+              (setf (dependents maybe-basket) nil)
+
+              (loop for dependent in dependents
+                    do
+                       (destructuring-bind
+                           (object old-slotd indices)
+                           dependent
+
+                         (if indices
+                             (unbind-aggregate-member
+                              object indices)
+
+                             (let* ((slot-name
+                                      (slot-definition-name
+                                       old-slotd))
+                                    (new-slotd
+                                      (get-slot-definition
+                                       (class-of object)
+                                       slot-name)))
+
+                               (when new-slotd
+                                 (unbind-dependent
+                                  object
+                                  new-slotd
+                                  old-slotd)))))))))))))
+
+	     #+NOMORE
+	     (unbind-dependent (object new-slotd old-slotd)
 	       (declare (ignore old-slotd))
 	       (let ((location (slot-definition-location new-slotd)))
 		 (when location
@@ -2918,7 +3271,61 @@
 					  (if indices
 					      (unbind-aggregate-member object indices)
 					      (unbind-dependent object new-slotd old-slotd)))))))))))))
-	   
+
+	     (unbind-aggregate-member (aggregate indices)
+
+  (assert (typep aggregate 'aggregate-mixin))
+
+  (when (slot-boundp aggregate 'value)
+
+    (let* ((storage (slot-value aggregate 'value))
+
+           (member-basket
+             (etypecase storage
+               (hash-table
+                (gethash indices storage))
+
+               (array
+                (when (apply #'array-in-bounds-p
+                             storage indices)
+                  (apply #'aref storage indices))))))
+
+      (when (and (typep member-basket 'basket)
+                 (slot-boundp member-basket 'value))
+
+        (etypecase storage
+          (hash-table
+           (remhash indices storage))
+
+          (array
+           (slot-makunbound member-basket 'value)))
+
+        (let ((dependents (dependents member-basket)))
+
+          (setf (dependents member-basket) nil)
+
+          (loop for dependent in dependents
+                do
+                   (destructuring-bind
+                       (object old-slotd indices)
+                       dependent
+
+                     (if indices
+                         (unbind-aggregate-member
+                          object indices)
+
+                         (let* ((slot-name
+                                  (slot-definition-name old-slotd))
+                                (new-slotd
+                                  (get-slot-definition
+                                   (class-of object)
+                                   slot-name)))
+
+                           (when new-slotd
+                             (unbind-dependent
+                              object new-slotd old-slotd)))))))))))
+
+	     #+NOMORE
 	     (unbind-aggregate-member (aggregate indices)
 	       (assert (typep aggregate 'aggregate-mixin))
 	       ;; process the member slot:
@@ -2984,6 +3391,7 @@
 					       (unbind-aggregate-member object indices)
 					       (unbind-dependent object new-slotd old-slotd)))))))))
 
+	     #+NOMORE
 	     (process-children-dependents ()
 	       (let* ((class (class-of instance))
 		      (dependents (children-dependents class)))
@@ -3147,6 +3555,7 @@
 	;; next, process the children-dependencies of the class
 	;; if we find ourself in these depedencies, remove the
 	;; dependency from children-dependents and process the dependency
+	#+NOMORE
 	(process-children-dependents)
 		   
 	;; next, any remaining dependencies in the slot-vector are processed
