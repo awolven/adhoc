@@ -1352,3 +1352,26 @@
 
     (5am:is (= 81 (send instance result)))
     (5am:is (= 80 (send instance product)))))
+
+#+(and sbcl sb-thread)
+(5am:test concurrent-table-aggregate-basket-allocation-1
+  ()
+  (dotimes (i 100)
+    (let* ((instance (make-instance 'aggregate-test-2))
+           (aggregate (send instance sfs)))
+
+      (assert
+       (test-concurrent-aggregate-basket-allocation
+        aggregate 'indices))
+
+      (assert
+       (equal (send aggregate indices)
+              '((1) (2) (3))))
+
+      (assert
+       (equal
+        (adhoc::basket-value
+         (adhoc::slot-basket aggregate 'indices))
+        '((1) (2) (3))))))
+
+  (5am:is (or t)))
