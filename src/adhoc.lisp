@@ -1200,6 +1200,82 @@
 
          ,@body))))
 
+(defstruct (dependency-capture-journal
+            (:constructor make-dependency-capture-journal
+                (dependent)))
+  dependent
+  direct-entries
+  class-entries)
+
+
+(defvar %dependency-capture-journals% nil)
+
+
+(defun find-dependency-capture-journal (dependent)
+  (find dependent
+        %dependency-capture-journals%
+        :key #'dependency-capture-journal-dependent
+        :test #'equal))
+
+(defun rollback-dependency-capture (journal)
+
+  (dolist (entry (dependency-capture-journal-direct-entries journal))
+
+    (destructuring-bind (basket dependent) entry
+
+      (setf (dependents basket)
+            (delete dependent
+                    (dependents basket)
+                    :test #'eq
+                    :count 1))))
+
+  (dolist (entry (dependency-capture-journal-class-entries journal))
+
+    (destructuring-bind (class object dependent) entry
+
+      (bt:with-lock-held ((class-dependents-lock class))
+
+        (let* ((table (class-dependents class))
+               (entries
+                 (delete dependent
+                         (gethash object table)
+                         :test #'eq
+                         :count 1)))
+
+          (if entries
+              (setf (gethash object table) entries)
+              (remhash object table))))))
+
+  (values))
+
+(defmacro with-cached-slot-evaluation
+    ((object slot-name &optional indices) &body body)
+
+  (let ((journal (gensym "JOURNAL"))
+        (completed-p (gensym "COMPLETED-P")))
+
+    `(with-slot-evaluation (,object ,slot-name ,indices)
+
+       (let* ((,journal
+                (make-dependency-capture-journal
+                 (first %evaluation-stack%)))
+
+              (%dependency-capture-journals%
+                (cons ,journal
+                      %dependency-capture-journals%))
+
+              (,completed-p nil))
+
+         (unwind-protect
+
+              (multiple-value-prog1
+                  (progn ,@body)
+
+                (setf ,completed-p t))
+
+           (unless ,completed-p
+             (rollback-dependency-capture ,journal)))))))
+
 (declaim (inline allocate-basket))
 (defun allocate-basket ()
   (let ((b (allocate-instance (load-time-value (find-class 'basket)))))
@@ -1665,45 +1741,86 @@
                   ,indices)))
      ,@body))
 
+(defun register-direct-dependent (basket dependent)
+
+  (unless (member dependent (dependents basket)
+                  :test #'equal)
+
+    (let ((journal
+            (find-dependency-capture-journal dependent)))
+
+      (when journal
+        (push (list basket dependent)
+              (dependency-capture-journal-direct-entries
+               journal)))
+
+      (push dependent (dependents basket))))
+
+  (values))
 
 (defmacro capture-direct-dependent (instance basket)
+
   (let ((object (gensym "OBJECT")))
+
     `(when %dependent%
+
        (let ((,object ,instance))
+
          (when (eq (slot-value ,object 'root)
                    (slot-value (car %dependent%) 'root))
 
-           (pushnew %dependent%
-                    (dependents ,basket)
-                    :test #'equal)
+           (register-direct-dependent ,basket %dependent%)
 
            (cond
              ((typep ,object 'aggregate-mixin)
-              (capture-class-dependent
-               (class-of (superior ,object))))
+
+              (capture-class-dependent (class-of (superior ,object))))
 
              ((not (eq ,object (car %dependent%)))
-              (capture-class-dependent
-               (class-of ,object)))))))))
+
+              (capture-class-dependent (class-of ,object)))))))))
+
 
 (defmacro without-dependency-capture (&body body)
   `(let ((%dependent% nil))
      ,@body))
 
-(defun register-class-dependent (class object slot-name indices)
+(defun register-class-dependent
+    (class object slot-name indices &optional journal)
+
   (bt:with-lock-held ((class-dependents-lock class))
-    (pushnew (list slot-name indices)
-             (gethash object (class-dependents class))
-             :test #'equal))
+
+    (let* ((table (class-dependents class))
+           (dependent (list slot-name indices)))
+
+      (unless (member dependent
+                      (gethash object table)
+                      :test #'equal)
+
+        (when journal
+          (push (list class object dependent)
+                (dependency-capture-journal-class-entries
+                 journal)))
+
+        (push dependent
+              (gethash object table)))))
+
   (values))
 
 (defun capture-class-dependent (class)
-  (when (and %dependent%
-             (typep class 'adhoc-class))
-    (destructuring-bind
-        (object slot-name indices) %dependent%
+
+  (when (and %dependent% (typep class 'adhoc-class))
+
+    (destructuring-bind (object slot-name indices)
+	%dependent%
+
       (register-class-dependent
-       class object slot-name indices)))
+       class
+       object
+       slot-name
+       indices
+       (find-dependency-capture-journal %dependent%))))
+
   (values))
 
 (defmethod slot-value-using-class ((class adhoc-class) instance (slotd effective-basic-attribute-definition-mixin))
@@ -1726,7 +1843,7 @@
 
       (unless (slot-boundp basket 'value)
 
-        (with-slot-evaluation
+        (with-cached-slot-evaluation
             (instance (slot-definition-name slotd))
 
           (setf (slot-value basket 'value)
@@ -1746,7 +1863,7 @@
       
       (unless (slot-boundp basket 'value)
 	
-        (with-slot-evaluation
+        (with-cached-slot-evaluation
             (instance (slot-definition-name slotd))
 	  
           (setf (slot-value basket 'value)
@@ -1768,7 +1885,7 @@
 
       (unless (slot-boundp basket 'value)
 
-        (with-slot-evaluation
+        (with-cached-slot-evaluation
             (aggregate (slot-definition-name slotd))
 
           (setf (slot-value basket 'value)
@@ -1779,10 +1896,7 @@
 
 
 (defmethod slot-value-using-class ((class adhoc-class) instance (slotd effective-uncached-attribute-definition))
-
-  (with-slot-evaluation
-      (instance (slot-definition-name slotd))
-
+  (with-slot-evaluation (instance (slot-definition-name slotd))
     (funcall (attribute-function slotd) instance)))
 
 
@@ -1840,7 +1954,7 @@
 
       (unless (slot-boundp basket 'value)
 
-        (with-slot-evaluation
+        (with-cached-slot-evaluation
             (instance (slot-definition-name slotd))
 
           (let ((child
@@ -1865,7 +1979,7 @@
     (declare (type table-aggregate aggregate))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
-      (when (not (slot-boundp aggregate 'value))
+      (unless (slot-boundp aggregate 'value)
 	(setf (slot-value aggregate 'value) (make-hash-table :test #'equalp))))
     aggregate))
 
@@ -1891,7 +2005,7 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
       (unless (slot-boundp aggregate 'value)
-	(with-slot-evaluation (instance (slot-definition-name slotd))
+	(with-cached-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value aggregate 'value)
 		(make-array
 		 (with-dependee-advisement (instance slotd)
@@ -1929,7 +2043,7 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
       (unless (slot-boundp basket 'value)
-	(with-slot-evaluation (instance (slot-definition-name slotd))
+	(with-cached-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value basket 'value)
 		(funcall
 		 (validator slotd)
@@ -1973,7 +2087,7 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
       (unless (slot-boundp basket 'value)
-	(with-slot-evaluation (instance (slot-definition-name slotd))
+	(with-cached-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value basket 'value)
 		(funcall
 		 (validator slotd)
@@ -2010,7 +2124,7 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
       (unless (slot-boundp basket 'value)
-	(with-slot-evaluation (instance (slot-definition-name slotd))
+	(with-cached-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value basket 'value)
 		(funcall
 		 (validator slotd)
@@ -2066,7 +2180,7 @@
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
       (unless (slot-boundp basket 'value)
-	(with-slot-evaluation (instance (slot-definition-name slotd))
+	(with-cached-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value basket 'value)
 		(funcall
 		 (validator slotd)
@@ -2116,7 +2230,7 @@
 
       (unless (slot-boundp basket 'value)
 
-        (with-slot-evaluation
+        (with-cached-slot-evaluation
             (aggregate (slot-definition-name slotd) indices)
 
           (let ((child (make-instance
