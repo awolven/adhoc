@@ -4,10 +4,6 @@
 
 (in-package :adhoc)
 
-(eval-when (:load-toplevel :execute)
-  (format t "~&ADHOC.LISP LOAD COMPLETE~%")
-  (finish-output))
-
 (eval-when (:compile-toplevel :load-toplevel :execute)
 (unless (fboundp 'gfx::scene-erase)
   (defun gfx::scene-erase (scene object)
@@ -1608,22 +1604,22 @@
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
 					  (slotd effective-settable-slot-definition-mixin))
+
   (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
-    
-    (let ((new-value (funcall (validator slotd) value)))
-      
-      (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
-	
-	(prog1 (setf (slot-value basket 'value) new-value)
-	  
-	  (when (and (slot-boundp instance 'inittest)
-		     (slot-value instance 'inittest))
-	    (frob-dependents basket))
-	  
-	  (setf (basket-status basket) :set)
 
-      )))))
+    (let ((new-value (funcall (validator slotd) value)))
+
+      (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
+
+        (prog1 (setf (slot-value basket 'value) new-value)
+
+          (setf (basket-status basket) :set)
+
+          (when (and (slot-boundp instance 'inittest)
+                     (slot-value instance 'inittest))
+            (frob-dependents basket)))))))
+
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class)
 					  (instance adhoc-scene-graph::node-mixin)
@@ -1637,13 +1633,12 @@
       (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
 	
 	(prog1 (setf (slot-value basket 'value) new-value)
+
+	  (setf (basket-status basket) :set)
 	  
 	  (when (and (slot-boundp instance 'inittest)
 		     (slot-value instance 'inittest))
-	    (frob-dependents basket :redraw instance))
-
-      
-	  (setf (basket-status basket) :set))))))
+	    (frob-dependents basket :redraw instance)))))))
   
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
@@ -3655,3 +3650,7 @@
 
 (defmethod gfx::object-subordinates ((self adhoc-mixin))
   (the children))
+
+(eval-when (:load-toplevel :execute)
+  (format t "~&ADHOC.LISP LOAD COMPLETE~%")
+  (finish-output))
