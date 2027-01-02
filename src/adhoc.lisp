@@ -1067,13 +1067,10 @@
   (slot-value object 'root-lock)
 
   (let ((slotd
-          (get-slot-definition
-           (class-of object)
-           slot-name)))
+          (get-slot-definition (class-of object) slot-name)))
 
     (when (and
-           (typep slotd
-                  'effective-basic-attribute-definition-mixin)
+           (typep slotd 'effective-basic-attribute-definition-mixin)
            (eq (slot-definition-allocation slotd)
                :instance))
       slotd)))
@@ -1177,6 +1174,100 @@
                  ,previous))
            (sb-thread:barrier (:memory)
              ,existing)))))
+
+(declaim (inline ensure-standard-basket-at-location))
+
+(defun ensure-standard-basket-at-location
+    (instance location)
+
+  #+sbcl
+  (ensure-basket-at-place
+    (standard-instance-access instance location))
+
+  #-sbcl
+  (let ((maybe-basket
+          (standard-instance-access-compat instance location)))
+
+    (if (eq +slot-unbound+ maybe-basket)
+
+        (bt:with-recursive-lock-held
+            ((slot-value instance 'inst-lock))
+
+          (let ((maybe-basket
+                  (standard-instance-access-compat instance location)))
+
+            (if (eq +slot-unbound+ maybe-basket)
+
+                (setf (standard-instance-access instance location)
+                      (allocate-basket))
+
+                maybe-basket)))
+
+        maybe-basket)))
+
+(declaim (inline ensure-funcallable-basket-at-location))
+
+(defun ensure-funcallable-basket-at-location
+    (instance location)
+
+  #+sbcl
+  (ensure-basket-at-place
+    (funcallable-standard-instance-access instance location))
+
+  #-sbcl
+  (let ((maybe-basket
+          (funcallable-standard-instance-access instance location)))
+
+    (if (eq +slot-unbound+ maybe-basket)
+
+        (bt:with-recursive-lock-held
+            ((slot-value instance 'inst-lock))
+
+          (let ((maybe-basket
+                  (funcallable-standard-instance-access instance location)))
+
+            (if (eq +slot-unbound+ maybe-basket)
+
+                (setf (funcallable-standard-instance-access instance location)
+                      (allocate-basket))
+
+                maybe-basket)))
+
+        maybe-basket)))
+
+(defmethod ensure-slot-basket ((instance adhoc-mixin)
+			       (slotd effective-basic-attribute-definition-mixin))
+
+  (ensure-standard-basket-at-location instance (slot-definition-location slotd)))
+
+(defmethod ensure-slot-basket ((instance aggregate-mixin)
+			       (slotd effective-basic-attribute-definition-mixin))
+
+  (ensure-funcallable-basket-at-location instance (slot-definition-location slotd)))
+
+(defmethod ensure-slot-basket ((instance adhoc-mixin)
+			       (slotd aggregate-component-definition-mixin))
+
+  (let ((location (slot-definition-location slotd)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value instance 'inst-lock))
+
+      (let ((maybe-aggregate
+              (standard-instance-access-compat instance location)))
+
+        (if (eq +slot-unbound+ maybe-aggregate)
+
+            (setf (standard-instance-access instance location)
+
+                  (make-instance
+                   (aggregate-class slotd)
+                   :root (slot-value instance 'root)
+                   :root-lock (slot-value instance 'root-lock)
+                   :superior instance
+                   :component-definition slotd))
+
+            maybe-aggregate)))))
 
 (defun take-class-dependents (class)
   (bt:with-lock-held ((class-dependents-lock class))
@@ -1379,84 +1470,23 @@
 ;; used in the constraint solver or for debugging purposes
 
 (defmethod slot-basket (instance (slot-name symbol))
-  (let* ((class (class-of instance))
-         (location (gethash slot-name (slot-locations class))))
-    (if (null location)
-        (slot-missing class instance slot-name 'slot-value)
-        (etypecase class
-          (funcallable-standard-class
-           #+sbcl
-           (ensure-basket-at-place
-             (funcallable-standard-instance-access instance location))
 
-           #-sbcl
-           (let ((maybe-basket
-                   (funcallable-standard-instance-access instance location)))
-             (if (eq +slot-unbound+ maybe-basket)
-                 (bt:with-recursive-lock-held
-                     ((slot-value instance 'inst-lock))
-                   (let ((maybe-basket
-                           (funcallable-standard-instance-access instance location)))
-                     (if (eq +slot-unbound+ maybe-basket)
-                         (setf (funcallable-standard-instance-access instance location)
-                               (allocate-basket))
-                         maybe-basket)))
-                 maybe-basket)))
-
-          (standard-class
-           #+sbcl
-           (ensure-basket-at-place
-             (standard-instance-access instance location))
-
-           #-sbcl
-           (let ((maybe-basket
-                   (standard-instance-access-compat instance location)))
-             (if (eq +slot-unbound+ maybe-basket)
-                 (bt:with-recursive-lock-held
-                     ((slot-value instance 'inst-lock))
-                   (let ((maybe-basket
-                           (standard-instance-access-compat instance location)))
-                     (if (eq +slot-unbound+ maybe-basket)
-                         (setf (standard-instance-access instance location)
-                               (allocate-basket))
-                         maybe-basket)))
-                 maybe-basket)))))))
-
-(defmethod slot-basket ((instance adhoc-mixin) (slot-name symbol))
   (let ((slotd
-          (get-slot-definition (class-of instance) slot-name)))
-    (if (typep slotd 'aggregate-component-definition-mixin)
-        (slot-basket instance slotd)
-        (call-next-method))))
+          (resolve-dependent-slot-definition instance slot-name)))
 
-(defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
-  (let* ((slot-name (slot-definition-name eslotd))
-	 (class (class-of instance))
-         (location (gethash slot-name (slot-locations class))))
+    (if slotd
 
-    (if (null location)
-      (slot-missing class instance slot-name 'slot-value)
+        (ensure-slot-basket instance slotd)
 
-      #+sbcl
-      (ensure-basket-at-place
-       (sb-mop:standard-instance-access instance location))
+        (slot-missing
+         (class-of instance)
+         instance
+         slot-name
+         'slot-value))))
 
-      #-sbcl
-      (let ((maybe-basket
-              (standard-instance-access-compat
-               instance location)))
-	(if (eq +slot-unbound+ maybe-basket)
-            (bt:with-recursive-lock-held
-		((slot-value instance 'inst-lock))
-              (let ((maybe-basket
-                      (standard-instance-access-compat
-                       instance location)))
-		(if (eq +slot-unbound+ maybe-basket)
-                    (setf (standard-instance-access
-                           instance location)
-                          (allocate-basket))
-                    maybe-basket)))
-            maybe-basket)))))
+(defmethod slot-basket (instance (slotd slot-definition))
+
+  (slot-basket instance (slot-definition-name slotd)))
 
 
 
@@ -1466,19 +1496,6 @@
 (defmethod aggregate-class ((slotd array-aggregate-component-definition-mixin))
   (load-time-value (find-class 'array-aggregate)))
 
-(defmethod slot-basket (instance (slotd aggregate-component-definition-mixin))
-  (let ((location (slot-definition-location slotd)))
-    (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-      (let ((maybe-aggregate
-              (standard-instance-access-compat instance location)))
-        (if (eq +slot-unbound+ maybe-aggregate)
-            (setf (standard-instance-access instance location)
-                  (make-instance (aggregate-class slotd)
-                                 :root (slot-value instance 'root)
-                                 :root-lock (slot-value instance 'root-lock)
-                                 :superior instance
-                                 :component-definition slotd))
-            maybe-aggregate)))))
 
 
 
@@ -1516,31 +1533,7 @@
 		    (allocate-basket))
 	      maybe-basket))))))
 
-(defmethod slot-basket ((instance aggregate-mixin) (slotd slot-definition))
-  (let* ((slot-name (slot-definition-name slotd))
-         (class (class-of instance))
-         (location (gethash slot-name (slot-locations class))))
 
-    (if (null location)
-        (slot-missing class instance slot-name 'slot-value)
-
-        #+sbcl
-        (ensure-basket-at-place
-          (sb-mop:funcallable-standard-instance-access instance location))
-
-        #-sbcl
-        (let ((maybe-basket
-                (funcallable-standard-instance-access instance location)))
-          (if (eq +slot-unbound+ maybe-basket)
-              (bt:with-recursive-lock-held
-                  ((slot-value instance 'inst-lock))
-                (let ((maybe-basket
-                        (funcallable-standard-instance-access instance location)))
-                  (if (eq +slot-unbound+ maybe-basket)
-                      (setf (funcallable-standard-instance-access instance location)
-                            (allocate-basket))
-                      maybe-basket)))
-              maybe-basket)))))
 
 
 
@@ -1692,7 +1685,7 @@
   ;; however, we only need to send notification when we are actually evaluating any code, since that is the only time
   ;; that any other attributes will be accessed, not during a cache fetch
   ;; capture-direct-dependent and with-dependee-advisement perform these functions, respectively.
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -1704,7 +1697,7 @@
     basket))
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin) (slotd effective-modifiable-attribute-definition))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -1717,7 +1710,7 @@
     basket))
 
 (defmethod ensure-slot-value ((class funcallable-adhoc-class) (aggregate aggregate-mixin) (slotd attribute-function-mixin))
-  (let* ((basket (slot-basket aggregate slotd)))
+  (let* ((basket (ensure-slot-basket aggregate slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
       (capture-direct-dependent aggregate basket)
@@ -1781,7 +1774,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd component-definition-mixin))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -1803,7 +1796,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd table-aggregate-component-definition-mixin))
-  (let* ((aggregate (slot-basket instance slotd)))
+  (let* ((aggregate (ensure-slot-basket instance slotd)))
     (declare (type table-aggregate aggregate))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
@@ -1828,7 +1821,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd array-aggregate-component-definition-mixin))
-  (let* ((aggregate (slot-basket instance slotd)))
+  (let* ((aggregate (ensure-slot-basket instance slotd)))
     (declare (type array-aggregate aggregate))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
@@ -1868,7 +1861,7 @@
   
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd input-definition-mixin))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -1912,7 +1905,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd optional-input-definition-mixin))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -1949,7 +1942,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd defaulting-optional-input-definition-mixin))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -2005,7 +1998,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd defaulting-ordinary-input-definition-mixin))
-  (let* ((basket (slot-basket instance slotd)))
+  (let* ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
@@ -3490,7 +3483,7 @@
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd effective-parametric-slot-definition))
-  (let ((basket (slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance basket)
