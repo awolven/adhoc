@@ -720,15 +720,6 @@
 							  standard-effective-slot-definition)
   ())
 
-(defclass direct-maintained-slot-definition (direct-settable-slot-definition-mixin
-					     basic-attribute-definition-mixin
-					     standard-direct-slot-definition)
-  ())
-
-(defclass effective-maintained-slot-definition (effective-settable-slot-definition-mixin
-						basic-attribute-definition-mixin
-						standard-effective-slot-definition)
-  ())
 
 (defmacro with-cnm-support (attribute-name attribute-method-function-lambda)
   (let ((next-method-arg (gensym "NEXT-METHOD"))
@@ -822,52 +813,8 @@
     (setf (slot-locations class) locations)
     eslotds))
 
-#+NIL
-(defclass funcallable-adhoc-class (funcallable-standard-class)
-  ())
-
 (defmethod validate-superclass ((c1 funcallable-adhoc-class) (c2 funcallable-standard-class))
   t)
-
-#+NOTNOW
-(defun finalize-inheritance-lite (adhoc-class)
-  #+sbcl(sb-pcl::update-class adhoc-class t)
-  #+ccl(let ((ccl::*update-slots-preserve-existing-wrapper* t))
-	 (ccl::update-class adhoc-class t))
-  ;;#+allegro(excl::update-class-and-subclasses adhoc-class t)
-  #+ecl(clos::recursively-update-classes adhoc-class)
-  (adhoc-class-finalize-inheritance-after adhoc-class))
-
-
-#+NOTNOW
-(defun adhoc-class-finalize-inheritance-after (class)
-  (let* ((adhoc-classes (remove-if-not #'(lambda (class)
-					   (typep class 'adhoc-class))
-				       (#-allegro class-precedence-list
-					#+allegro compute-class-precedence-list
-					class)))
-	 (all-descending-attributes (apply #'append (mapcar #'direct-descending-attributes adhoc-classes))))
-
-    (setf (effective-descending-attributes class) (remove-duplicates all-descending-attributes))
-
-    (let ((components ())
-	  (hidden ()))
-
-      (loop for eslotd in (class-slots class)
-	    ;;with locs = (make-hash-table)
-	    do
-	       ;;(setf (gethash (slot-definition-name eslotd) locs)
-		 ;;    (slot-definition-location eslotd))
-
-	   (when (typep eslotd 'effective-component-definition-mixin)
-	     (if (slot-hidden? eslotd)
-		 (push eslotd hidden)
-		 (push eslotd components)))
-	   
-	    finally (setf 
-			  (component-eslotds class) (nreverse components)
-			  (hidden-component-eslotds class) (nreverse hidden))))
-    (values)))
 
 (defmethod compute-slots :around ((class adhoc-class))
   (let* ((eslotds (call-next-method))
@@ -908,9 +855,6 @@
 
     eslotds))
 
-#+NOMORE
-(defmethod finalize-inheritance :after ((class adhoc-class))
-  (adhoc-class-finalize-inheritance-after class))
 
 
 
@@ -937,7 +881,6 @@
     (:ordinary-component (load-time-value (find-class 'direct-ordinary-component-definition)))
     (:array-aggregate (load-time-value (find-class 'direct-array-aggregate-component-definition)))
     (:table-aggregate (load-time-value (find-class 'direct-table-aggregate-component-definition)))
-    ;;(t (load-time-value (find-class 'direct-maintained-slot-definition)))
     (t (call-next-method))
     ))
 
@@ -985,7 +928,6 @@
       (direct-ordinary-component-definition (load-time-value (find-class 'effective-ordinary-component-definition)))
       (direct-array-aggregate-component-definition (load-time-value (find-class 'effective-array-aggregate-component-definition)))
       (direct-table-aggregate-component-definition (load-time-value (find-class 'effective-table-aggregate-component-definition)))
-      ;;(direct-maintained-slot-definition (load-time-value (find-class 'effective-maintained-slot-definition)))
       (t (call-next-method)))))
 
 (defmethod effective-slot-definition-class ((class funcallable-adhoc-class) &rest initargs)
@@ -1084,22 +1026,7 @@
   ()
   (:metaclass adhoc-class))
 
-#+NOMORE
-(defgeneric adhoc-scene-graph::rm-redraw-node (node)
-  (:method (node) (values)))
 
-#+NOMORE
-(defgeneric adhoc-scene-graph::rm-draw-node (node)
-  (:method (node) (values)))
-
-;;(defmethod adhoc-scene-graph::rm-draw-node :after ((node adhoc-scene-graph::node-mixin))
-;;  (setf (slot-value node 'adhoc-scene-graph::retransform?) nil)
-;;  (values))
-
-
-#+NOMORE
-(defgeneric adhoc-scene-graph::rm-erase-node (node)
-  (:method (node) (values)))
 
 (defgeneric adhoc-scene-graph::rm-retransform-node (node)
   (:method (node) (values)))
@@ -1148,28 +1075,6 @@
       (princ (basket-status object) stream))
     object))
 	   
-
-;; to have a place where settable-slots can differentiate between cached and setf'd
-;;(defclass settable-variable (variable)
-;;  ((status :accessor variable-status :initform nil)))
-
-;;(defclass parameter (settable-variable)
-  ;;())
-
-#+NIL
-(defmethod print-object ((object parameter) stream)
-  (print-unreadable-object (object stream :type t)
-    (if (slot-boundp object 'value)
-	(princ (variable-value object) stream)
-	(princ :unbound stream))
-    object))
-
-;; to have an dependency maintenance location for the class of the subpart
-#+NIL
-(defclass component-variable (variable)
-  ((class)
-   (indices :initarg :indices)))
-
 (defclass aggregate-mixin (standard-generic-function)
   ((root :initform nil :initarg :root)
    (root-lock :initarg :root-lock)
@@ -1201,20 +1106,6 @@
   ()
   (:metaclass funcallable-adhoc-class))
 
-#+NIL
-(defun variable-p (thing)
-  (or (typep thing 'variable)
-      (typep thing 'aggregate-mixin)))
-
-#+NIL
-(defmethod print-object ((object variable) stream)
-  (print-unreadable-object (object stream)
-    (princ "DAG VARIABLE " stream)
-    (when (slot-boundp object 'slot-name)
-      (princ (slot-name object) stream))
-    #+NIL(when (slot-boundp object 'value)
-      (princ " = " stream)
-      (princ (variable-value object) stream))))
 
 (defmethod print-object ((object array-aggregate) stream)
   (print-unreadable-object (object stream)
@@ -1228,65 +1119,6 @@
     (princ (slot-definition-name (component-definition object)) stream)
     object))
     
-
-#+NIL
-(defmethod print-object ((object settable-variable) stream)
-  (print-unreadable-object (object stream)
-    (princ "SETTABLE DAG VARIABLE " stream)
-    (when (slot-boundp object 'status)
-      (when (slot-value object 'status)
-	(princ (slot-value object 'status) stream)
-	(princ " " stream)))
-    (when (slot-boundp object 'slot-name)
-      (princ (slot-name object) stream))
-    #+NIL(when (slot-boundp object 'value)
-      (princ " = " stream)
-      (princ (variable-value object) stream))
-    #+NIL(when (dependents object)
-      (princ " DEPENDENTS: " stream)
-      (princ (dependents object) stream))))
-
-#+NIL
-(defmethod print-object ((object component-variable) stream)
-  (print-unreadable-object (object stream)
-    (princ "COMPONENT VARIABLE " stream)
-    (when (slot-boundp object 'slot-name)
-      (princ (slot-name object) stream))
-    (when (slot-boundp object 'indices)
-      (princ " " stream)
-      (princ (slot-value object 'indices) stream))
-    (when (slot-boundp object 'value)
-      (princ " = " stream)
-      (princ (variable-value object) stream))))
-
-;; the variable-type generic function computes the type of the variable from the type of the slot
-#+NIL
-(defmethod variable-type ((slotd t))
-  nil)
-
-#+NIL
-(defmethod variable-type ((slotd basic-attribute-definition-mixin))
-  (load-time-value (find-class 'variable)))
-
-#+NIL
-(defmethod variable-type ((slotd effective-settable-slot-definition-mixin))
-  (load-time-value (find-class 'settable-variable)))
-
-#+NIL
-(defmethod variable-type ((slotd effective-parametric-slot-definition))
-  (load-time-value (find-class 'parameter)))
-
-#+NIL
-(defmethod variable-type ((slotd component-definition-mixin))
-  (load-time-value (find-class 'component-variable)))
-
-#+NIL
-(defmethod variable-type ((slotd array-aggregate-component-definition-mixin))
-  (load-time-value (find-class 'array-aggregate)))
-
-#+NIL
-(defmethod variable-type ((slotd table-aggregate-component-definition-mixin))
-  (load-time-value (find-class 'table-aggregate)))
 
 (defun slot-value-internal (instance slot-name)
   (let* ((location (gethash slot-name (slot-locations (class-of instance)))))
@@ -1587,23 +1419,6 @@
         (slot-basket instance slotd)
         (call-next-method))))
 
-#+NOMORE
-(defmethod slot-basket (instance (slot-name symbol))
-  (let* ((class (class-of instance))
-	 (location (gethash slot-name (slot-locations class))))
-    (if (null location)
-	(slot-missing (class-of instance) instance slot-name 'slot-value)
-        ;; if it's already there it's fast, else it's slow
-	(let ((maybe-basket (standard-instance-access-compat instance location)))
-	  (if (eq +slot-unbound+ maybe-basket)
-	      (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-		(let ((maybe-basket (standard-instance-access-compat instance location)))
-		  (if (eq +slot-unbound+ maybe-basket)
-		      (setf (standard-instance-access instance location)
-			    (allocate-basket))
-		      maybe-basket)))
-	      maybe-basket)))))
-
 (defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
   (let* ((slot-name (slot-definition-name eslotd))
 	 (class (class-of instance))
@@ -1633,20 +1448,7 @@
                     maybe-basket)))
             maybe-basket)))))
 
-#+NOMORE
-(defmethod slot-basket (instance (eslotd basic-attribute-definition-mixin))
-  (let* ((slot-name (slot-definition-name eslotd))
-	 (actual-eslotd (get-slot-definition (class-of instance) slot-name))
-	 (location (slot-definition-location actual-eslotd))
-	 (maybe-basket (standard-instance-access-compat instance location)))
-    (if (eq +slot-unbound+ maybe-basket)
-	(bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-	  (let ((maybe-basket (standard-instance-access-compat instance location)))
-	    (if (eq +slot-unbound+ maybe-basket)
-		(setf (standard-instance-access instance location)
-		      (allocate-basket))
-		maybe-basket)))
-	maybe-basket)))
+
 
 (defmethod aggregate-class ((slotd table-aggregate-component-definition-mixin))
   (load-time-value (find-class 'table-aggregate)))
@@ -1668,23 +1470,7 @@
                                  :component-definition slotd))
             maybe-aggregate)))))
 
-#+NOMORE
-(defmethod slot-basket (instance (slotd aggregate-component-definition-mixin))
-  (let ((location (slot-definition-location slotd)))
-    (let ((maybe-aggregate (standard-instance-access-compat instance location)))
-      (if (eq +slot-unbound+ maybe-aggregate)
-	  (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-	    (let ((maybe-aggregate (standard-instance-access-compat instance location)))
-	      (if (eq +slot-unbound+ maybe-aggregate)
-		  (make-instance (aggregate-class slotd)			      
-				 :instance instance
-				 :location location
-				 :root (slot-value instance 'root)
-				 :root-lock (slot-value instance 'root-lock)
-				 :superior instance
-				 :component-definition slotd)
-		  maybe-aggregate)))
-	  maybe-aggregate))))
+
 
 (defmethod get-aggregate-member-basket ((aggregate table-aggregate) slot-name indices)
   (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
@@ -1746,18 +1532,7 @@
                       maybe-basket)))
               maybe-basket)))))
 
-#+NOMORE
-(defmethod slot-basket ((instance aggregate-mixin) slotd)
-  (let ((location (slot-definition-location slotd)))
-    (let ((maybe-basket (funcallable-standard-instance-access instance location)))
-      (if (eq +slot-unbound+ maybe-basket)
-	  (bt:with-recursive-lock-held ((slot-value instance 'inst-lock))
-	    (let ((maybe-basket (funcallable-standard-instance-access instance location)))
-	      (if (eq +slot-unbound+ maybe-basket)
-		  (setf (funcallable-standard-instance-access instance location)
-			(allocate-basket))
-		  maybe-basket)))
-	  maybe-basket))))
+
 
 (defmethod slot-value-using-class ((class adhoc-class) instance
 				   (slotd effective-ordinary-virtual-slot-definition))
@@ -1788,17 +1563,6 @@
 	    (frob-dependents basket))
 	  
 	  (setf (basket-status basket) :set)
-    
-	  #+NOTANYMORE
-	  (unwind-protect
-	       (when (noticers slotd)
-		 ;; noticers will not run until inittest is set to non-nil value
-		 (when (and (slot-boundp instance 'inittest)
-			    (slot-value instance 'inittest))
-		   (loop for noticer in (noticers slotd)
-			 do
-			    (funcall noticer instance value))))
-	    (setf (variable-status variable) :set))
 
       )))))
 
@@ -1848,11 +1612,6 @@
 	  (%recompute% (remove %dependent% %recompute% :test #'equal)))
      ,@body))
 
-#+NOMORE
-(defmacro capture-direct-dependent (instance basket)
-  `(when (and %dependent% (eq (slot-value ,instance 'root) (slot-value (car %dependent%) 'root)))
-     ;; only capture the dependent if the dependent and the instance are in the same tree.
-     (pushnew %dependent% (dependents ,basket) :test #'equal)))
 
 (defmacro capture-direct-dependent (instance basket)
   (let ((object (gensym "OBJECT")))
@@ -2045,17 +1804,6 @@
      (apply #'aggregate-lookup aggregate indices)))
   (values))
 
-#+NOMORE
-(defmethod shared-initialize :before ((aggregate aggregate-mixin) slot-names
-				      &rest initargs &key instance location &allow-other-keys)
-									      
-  (declare (ignore slot-names initargs))
-  (setf (standard-instance-access instance location) aggregate)
-  (set-funcallable-instance-function
-   aggregate
-   #'(lambda (&rest indices)
-       (apply #'aggregate-lookup aggregate indices)))
-  (values))  
 
 (defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
 			      (slotd array-aggregate-component-definition-mixin))
@@ -2244,14 +1992,7 @@
 		     (slot-unbound class instance slotd-name)))))))
     basket))
 
-(defmethod ensure-slot-value ((class adhoc-class) (instance adhoc-mixin)
-			      (slotd effective-maintained-slot-definition))
-  (let* ((basket (slot-basket instance slotd)))
-    (declare (type basket basket))
-    (capture-direct-dependent instance basket)
-    (when (not (slot-boundp basket 'value))
-      (slot-unbound class instance (slot-definition-name slotd)))
-    basket))
+
 
 (defun aggregate-lookup (aggregate &rest indices)
   (bt:with-recursive-lock-held
@@ -2259,10 +2000,7 @@
     (let ((basket (ensure-aggregate-member aggregate indices)))
       (basket-value basket))))
 
-#+NOMORE
-(defun aggregate-lookup (aggregate &rest indices)
-  (let ((basket (ensure-aggregate-member aggregate indices)))
-    (basket-value basket)))
+
 
 (defun ensure-aggregate-member (aggregate indices)
   (declare (type aggregate-mixin aggregate))
@@ -2292,30 +2030,7 @@
           (setf (slot-value basket 'value) child)))
       basket)))
 
-#+NOMORE
-(defun ensure-aggregate-member (aggregate indices)
-  (declare (type aggregate-mixin aggregate))
-  (let* ((slotd (component-definition aggregate))
-	 (basket (get-aggregate-member-basket aggregate slotd indices)))
-    (declare (type basket basket))
-    (bt:with-recursive-lock-held ((slot-value aggregate 'root-lock))
-      (capture-direct-dependent aggregate basket)
-      (when (or (not (slot-boundp basket 'value))
-		(recompute? aggregate slotd indices))
-	(let ((child (make-instance (with-dependee-advisement
-					(aggregate slotd indices)
-				      (apply (type-function slotd)
-					     (superior aggregate)
-					     indices))
-				    :root (slot-value aggregate 'root)
-				    :root-lock (slot-value aggregate 'root-lock)
-				    :superior (slot-value aggregate 'superior)
-				    :component-definition slotd
-				    :aggregate aggregate
-				    :indices indices
-				    'provided-inputs (plist-keys (provided-inputs slotd)))))
-	  (setf (slot-value basket 'value) child))))
-    basket))
+
 
 (defmethod unbind-aggregate-slot ((aggregate table-aggregate) indices)
   (let ((basket (gethash indices (slot-value aggregate 'value))))
@@ -2601,19 +2316,7 @@
                 (send c list-elements)
                 (list c))))))
 
-#+NOMORE
-(defmethod get-object-children ((object adhoc-mixin))
-  (let* ((class (class-of object)))
-    ;; if we entered here from an update-instance-for-redefined-class method, the make-instances-obsolete machinery
-    ;; has already been processed, and this function should demand-recompute the children
-    (when %dependent%
-      (pushnew %dependent% (children-dependents class) :test #'equal))
-    (let ((eslotds (component-eslotds class)))
-      (loop for eslotd in eslotds
-	    append (let ((c (slot-value-using-class class object eslotd)))
-		     (if (typep c 'aggregate-mixin)
-			 (send c list-elements)
-			 (list c)))))))
+
 
 (defmethod get-hidden-children ((object adhoc-mixin))
   (let ((class (class-of object)))
@@ -2628,18 +2331,7 @@
                 (send c list-elements)
                 (list c))))))
 
-#+NIL
-(defmethod get-hidden-children ((object adhoc-mixin))
-  (let* ((class (class-of object)))
-    #+NOTNOW(finalize-inheritance-lite class)
-    (when %dependent%
-      (pushnew %dependent% (children-dependents class) :test #'eq))
-    (let ((eslotds (hidden-component-eslotds class)))
-      (loop for eslotd in eslotds
-	    append (let ((c (slot-value-using-class class object eslotd)))
-		     (if (typep c 'aggregate-mixin)
-		         (send c list-elements)
-		         (list c)))))))
+
 		    
 
 (defparameter *descending-attributes* nil)
@@ -3148,30 +2840,6 @@
     :direct-slots (list ,@slots)
     :direct-descending-attributes ',*descending-attributes*))
 
-#+NOMORE
-(defun defobject-expansion (name supers slots metaclass direct-default-initargs)
-  (progn
-    ;; forward declare type before compiling attribute bodies.
-    (unless (find-class name nil)
-      (ensure-class name :metaclass (or metaclass 'adhoc-class)))
-    `(let ((old (find-class ',name nil)))
-       (prog1 (ensure-class ',name
-			    :metaclass ',metaclass
-			    :direct-default-initargs (list ,@(loop for (initarg expression) on direct-default-initargs by #'cddr
-								   collect #-allegro
-								   `(list ',initarg ',expression
-									  (lambda ()
-									    ,expression))
-								   #+allegro
-								   `(list ',initarg
-									  (lambda ()
-									    ,expression)
-									  ',expression)))
-			    :direct-superclasses '(,@supers object)
-			    :direct-slots (list ,@slots)
-			    :direct-descending-attributes ',*descending-attributes*)
-	 (when old
-	   (make-instances-obsolete-recursively old))))))
 
 (defgeneric adhoc-scene-graph::maybe-refresh-rm-graphics-from-root-in-new-thread (node)
   (:method (node)
@@ -3245,33 +2913,6 @@
                                   new-slotd
                                   old-slotd)))))))))))))
 
-	     #+NOMORE
-	     (unbind-dependent (object new-slotd old-slotd)
-	       (declare (ignore old-slotd))
-	       (let ((location (slot-definition-location new-slotd)))
-		 (when location
-		   (let ((maybe-basket (cond ((typep (class-of object) 'funcallable-standard-class)
-					      (funcallable-standard-instance-access object location))
-					     (t (standard-instance-access-compat object location)))))
-		     (unless (eq maybe-basket +slot-unbound+)
-		       ;; preserve values of :set settable slots which are still settable-slots.
-		       (unless (and (typep new-slotd 'settable-slot-definition-mixin)
-				    (eq :set (basket-status maybe-basket)))
-			 (cond ((typep (class-of object) 'funcallable-standard-class)
-				(setf (funcallable-standard-instance-access object location) +slot-unbound+))
-			       (t (setf (standard-instance-access-compat object location) +slot-unbound+)))
-			 (let ((dependents (dependents maybe-basket)))
-			   (setf (dependents maybe-basket) nil)
-			   (loop for dependent in dependents
-				 do (destructuring-bind (object old-slotd indices) dependent
-				      (let* ((slot-name (slot-definition-name old-slotd))
-					     (new-slotd (get-slot-definition
-							 (class-of object) slot-name)))
-					(when new-slotd
-					  (if indices
-					      (unbind-aggregate-member object indices)
-					      (unbind-dependent object new-slotd old-slotd)))))))))))))
-
 	     (unbind-aggregate-member (aggregate indices)
 
   (assert (typep aggregate 'aggregate-mixin))
@@ -3324,47 +2965,7 @@
                            (when new-slotd
                              (unbind-dependent
                               object new-slotd old-slotd)))))))))))
-
-	     #+NOMORE
-	     (unbind-aggregate-member (aggregate indices)
-	       (assert (typep aggregate 'aggregate-mixin))
-	       ;; process the member slot:
-	       (cond ((typep aggregate 'table-aggregate)
-		      (when (slot-boundp aggregate 'value)
-			(let ((table (slot-value aggregate 'value)))
-			  (let ((member-basket (gethash indices table)))
-			    (when member-basket
-			      (unless (eq member-basket +slot-unbound+)
-				;;(slot-makunbound member-basket 'value)
-				(remhash indices table)
-				(let ((dependents (dependents member-basket)))
-				  (setf (dependents member-basket) nil)
-				  (loop for dependent in dependents
-					do (destructuring-bind (object old-slotd indices) dependent
-					     (let* ((slot-name (slot-definition-name old-slotd))
-						    (new-slotd (get-slot-definition
-								(class-of object) slot-name)))
-					       (when new-slotd
-						 (if indices
-						     (unbind-aggregate-member object indices)
-						     (unbind-dependent object new-slotd old-slotd)))))))))))))
-		     ((typep aggregate 'array-aggregate)
-		      (when (slot-boundp aggregate 'value)
-			(let ((array (slot-value aggregate 'value)))
-			  (let ((member-basket (apply #'aref array indices)))
-			    (unless (eq member-basket +slot-unbound+)
-			      (slot-makunbound member-basket 'value)
-			      (let ((dependents (dependents member-basket)))
-				(setf (dependents member-basket) nil)
-				(loop for dependent in dependents
-				      do (destructuring-bind (object old-slotd indices) dependent
-					   (let* ((slot-name (slot-definition-name old-slotd))
-						  (new-slotd (get-slot-definition
-							      (class-of object) slot-name)))
-					     (when new-slotd
-					       (if indices
-						   (unbind-aggregate-member object indices)
-						   (unbind-dependent object new-slotd old-slotd))))))))))))))
+	     
 
 	     (process-discarded-slots ()
 	       (loop for (slot-name value) on property-list by #'cddr
@@ -3390,30 +2991,6 @@
 					   (if indices
 					       (unbind-aggregate-member object indices)
 					       (unbind-dependent object new-slotd old-slotd)))))))))
-
-	     #+NOMORE
-	     (process-children-dependents ()
-	       (let* ((class (class-of instance))
-		      (dependents (children-dependents class)))
-		 (loop for dependent in dependents
-		       do (destructuring-bind (object old-slotd indices) dependent
-			    (if indices
-				(let ((aggregate object))
-				  (when (eq (superior aggregate) instance)
-				    (setf (children-dependents class)
-					  (remove (list object old-slotd indices)
-						  (children-dependents class)
-						  :test #'equal))
-				    (unbind-aggregate-member aggregate indices)))
-				(when (eq object instance)
-				  (setf (children-dependents class)
-					(remove (list object old-slotd nil)
-						(children-dependents class)
-						:test #'equal))
-				  (let* ((slot-name (slot-definition-name old-slotd))
-					 (new-slotd (get-slot-definition (class-of object) slot-name)))
-				    (when new-slotd
-				      (unbind-dependent object new-slotd old-slotd)))))))))
 
 	     (process-remaining-dependencies ()
 	       (let (#-ecl
@@ -3552,12 +3129,6 @@
 	;; first, process the dependencies of the discarded slots:
 	(process-discarded-slots)
       
-	;; next, process the children-dependencies of the class
-	;; if we find ourself in these depedencies, remove the
-	;; dependency from children-dependents and process the dependency
-	#+NOMORE
-	(process-children-dependents)
-		   
 	;; next, any remaining dependencies in the slot-vector are processed
 	;; leaving the instance in an almost virgin state (except set settable slots)
 	(process-remaining-dependencies)
@@ -3594,94 +3165,6 @@
 (defgeneric adhoc-scene-graph::forget-object (self)
   (:method (self)
     (values)))
-
-#+NIL
-(defun scan-erase-object (instance &optional done-list)
-  ;; erases a tree of objects ungeneratively without disturbing anything else.
-  (when (typep instance 'adhoc-scene-graph::node-mixin)
-    (adhoc-scene-graph::rm-erase-node instance)
-    (adhoc-scene-graph::forget-object instance)
-    (let (#-ecl
-	  (slotv (#+SBCL sb-pcl::std-instance-slots
-		  #+ALLEGRO excl:std-instance-slots
-		  #+CCL ccl::instance-slots
-		  #-(OR SBCL ALLEGRO CCL) standard-instance-slots
-		  instance))
-	  #+CCL
-	  (size (ccl::uvsize slotv))
-	  (slotds (remove-if-not #'(lambda (slotd)
-				     ;; we don't deal with allocation :class or allocation :none
-				     (eq :instance (slot-definition-allocation slotd)))
-				 (class-slots (class-of instance)))))
-      
-      (loop with maybe-basket
-	    for i from 0
-	    for slotd in slotds
-	    unless (= i (slot-definition-location slotd))
-	      do (error "slotd location does not match slotv index ~S ~S"
-			(slot-definition-location slotd) i)
-	    do (setq maybe-basket
-		     #+(OR ALLEGRO SBCL) (svref slotv i)
-		     #+CCL (ccl::%svref slotv i)
-		     #+ECL (si::instance-ref instance i))
-		  
-	    do (let ((name (slot-definition-name slotd)))
-		 (unless (or (eq name 'root)
-			     (eq name 'root-lock)
-			     (eq name 'inst-lock)
-			     (eq name 'superior)
-			     (eq name 'component-definition)
-			     (eq name 'aggregate)
-			     (eq name 'indices)
-			     (eq name 'inittest))
-		   (unless (eq maybe-basket +slot-unbound+)
-		     (if (typep maybe-basket 'basket)
-			 (when (slot-boundp maybe-basket 'value)
-			   (let ((value (slot-value maybe-basket 'value)))
-			     (unless (eq value instance)
-			       (unless (member value done-list)
-				 (scan-erase-object value (cons value done-list))))))
-			 (if (typep maybe-basket 'table-aggregate-mixin)
-			     (when (slot-boundp maybe-basket 'value)
-			       (let ((table (slot-value maybe-basket 'value)))
-				 (maphash #'(lambda (k v)
-					      (declare (ignore k))
-					      (when (typep v 'basket)
-						(when (slot-boundp v 'value)
-						  (let ((value (slot-value v 'value)))
-						    (unless (eq value instance)
-						      (unless (member value done-list)
-							(scan-erase-object value (cons value done-list))))))))
-					  table)))
-			     (when (typep maybe-basket 'array-aggregate-mixin)
-			       (when (slot-boundp maybe-basket 'value)
-				 (let ((array (slot-value maybe-basket 'value)))
-				   (labels ((do-rank (dims &rest indices)
-					      (when dims
-						(let ((dim (car dims)))
-						  (loop for i from 0 below dim
-							append (if (null (cdr dims))
-								   (let ((maybe-basket
-									   (apply #'aref array (cons i indices))))
-								     (unless (eq maybe-basket +slot-unbound+)
-								       (when (slot-boundp maybe-basket 'value)
-									 (let ((value
-										 (slot-value maybe-basket 'value)))
-									   (unless (eq value instance)
-									     (unless (member value done-list)
-									       (scan-erase-object
-										value
-										(cons value done-list))))))))
-								   (apply #'do-rank (cdr dims) i indices)))))))
-				     (let* ((dims (array-dimensions array)))
-				       (do-rank (reverse dims))))))))))))))))
-  
-
-
-
-    
-
-			    
 
 
 (defmacro defobject (name supers &body body)
@@ -3787,8 +3270,7 @@
 						       (list (apply aggregate (cons i indices)))
 						       (apply #'list-rank (cdr dims) i indices)))))))
 			 (let* ((%size (send aggregate size))
-                                (dims (if (consp %size) %size (list %size))
-                                      #+NO(array-dimensions (slot-value aggregate 'value))))
+                                (dims (if (consp %size) %size (list %size))))
 			   (list-rank (reverse dims)))))
 		     :body '((labels ((list-rank (dims &rest indices)
 					(when dims
