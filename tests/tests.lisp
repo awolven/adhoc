@@ -4195,3 +4195,619 @@
 
     (5am:is
      (null adhoc::%dependency-capture-journals%))))
+
+(5am:test invalidation-plan-1
+    ()
+
+  (defobject invalidation-plan-object-1 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 2 (the a)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-1))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b))
+         (baskets (list x-basket a-basket b-basket)))
+
+    (setf (the x) 15)
+
+    (5am:is (= 60 (the b)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      (let* ((original-values
+               (mapcar #'adhoc::basket-value baskets))
+
+             (original-statuses
+               (mapcar #'adhoc::basket-status baskets))
+
+             (original-dependents
+               (mapcar #'adhoc::dependents baskets))
+
+             (plan-1
+               (adhoc::collect-invalidation-plan x-basket))
+
+             (plan-2
+               (adhoc::collect-invalidation-plan x-basket)))
+
+        (5am:is
+         (equal (list (list self 'a nil)
+                      (list self 'b nil))
+                (adhoc::invalidation-plan-dependents plan-1)))
+
+        (5am:is
+         (equal baskets
+                (adhoc::invalidation-plan-baskets plan-1)))
+
+        (5am:is
+         (equal (adhoc::invalidation-plan-dependents plan-1)
+                (adhoc::invalidation-plan-dependents plan-2)))
+
+        (5am:is
+         (equal (adhoc::invalidation-plan-baskets plan-1)
+                (adhoc::invalidation-plan-baskets plan-2)))
+
+        (loop for basket in baskets
+              for value in original-values
+              for status in original-statuses
+              for dependents in original-dependents
+
+              do
+                 (5am:is
+                  (slot-boundp basket 'adhoc::value))
+
+                 (5am:is
+                  (eql value (adhoc::basket-value basket)))
+
+                 (5am:is
+                  (eq status (adhoc::basket-status basket)))
+
+                 (5am:is
+                  (eq dependents
+                      (adhoc::dependents basket))))))))
+
+(5am:test invalidation-plan-2
+    ()
+
+  (defobject invalidation-plan-object-2 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 3 (the x)))
+     (c (+ (the a) (the b)))
+     (d (1+ (the c)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-2))
+         (x-basket (adhoc::slot-basket self 'x)))
+
+    (5am:is (= 51 (the d)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      (let* ((plan
+               (adhoc::collect-invalidation-plan x-basket))
+
+             (dependents
+               (adhoc::invalidation-plan-dependents plan))
+
+             (baskets
+               (adhoc::invalidation-plan-baskets plan)))
+
+        (5am:is (= 4 (length dependents)))
+
+        (5am:is (= 5 (length baskets)))
+
+        (dolist (slot-name '(a b c d))
+
+          (5am:is
+           (= 1
+              (count (list self slot-name nil)
+                     dependents
+                     :test #'equal))))
+
+        (dolist (slot-name '(x a b c d))
+
+          (5am:is
+           (= 1
+              (count (adhoc::slot-basket self slot-name)
+                     baskets
+                     :test #'eq))))))))
+
+(5am:test invalidation-plan-3
+    ()
+
+  (defobject invalidation-plan-object-3 ()
+    :inputs
+    ((x 10)
+     (a (* 2 (the x))))
+
+    :attributes
+    ((b (* 2 (the a)))
+     (c (* 3 (the x)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-3))
+         (x-basket (adhoc::slot-basket self 'x)))
+
+    (5am:is (= 40 (the b)))
+    (5am:is (= 30 (the c)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      ;; C was registered after A and therefore appears
+      ;; first in X's dependency list.
+
+      (5am:is
+       (equal (list self 'c nil)
+              (first (adhoc::dependents x-basket))))
+
+      (let ((plan
+              (adhoc::collect-invalidation-plan x-basket)))
+
+        (5am:is
+         (equal (list (list self 'a nil)
+                      (list self 'c nil)
+                      (list self 'b nil))
+                (adhoc::invalidation-plan-dependents
+                 plan)))))))
+
+(5am:test invalidation-plan-4
+    ()
+
+  (defobject invalidation-plan-object-4 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 2 (the a)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-4))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b)))
+
+    (5am:is (= 40 (the b)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      (let ((original-dependents
+              (adhoc::dependents b-basket)))
+
+        (unwind-protect
+
+             (progn
+
+               ;; Introduce B -> A, completing a cycle.
+
+               (push (list self 'a nil)
+                     (adhoc::dependents b-basket))
+
+               (let* ((cycle-dependents
+                        (adhoc::dependents b-basket))
+
+                      (plan
+                        (adhoc::collect-invalidation-plan
+                         x-basket)))
+
+                 (5am:is
+                  (equal (list (list self 'a nil)
+                               (list self 'b nil))
+                         (adhoc::invalidation-plan-dependents
+                          plan)))
+
+                 (5am:is
+                  (equal (list x-basket a-basket b-basket)
+                         (adhoc::invalidation-plan-baskets
+                          plan)))
+
+                 (5am:is
+                  (eq cycle-dependents
+                      (adhoc::dependents b-basket)))
+
+                 (5am:is
+                  (= 40 (adhoc::basket-value b-basket)))))
+
+          (setf (adhoc::dependents b-basket)
+                original-dependents))))))
+
+(5am:test invalidation-plan-5
+    ()
+
+  (defobject invalidation-plan-object-5 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 2 (the a)))
+     (c (* 2 (the b)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-5))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b))
+         (c-basket (adhoc::slot-basket self 'c))
+         (baskets (list x-basket a-basket b-basket c-basket)))
+
+    (5am:is (= 80 (the c)))
+
+    (let ((original-c-dependents
+            (adhoc::dependents c-basket)))
+
+      (unwind-protect
+
+           (progn
+
+             ;; Introduce an invalid four-element record.
+
+             (push (list self 'a nil :invalid)
+                   (adhoc::dependents c-basket))
+
+             (let ((original-values
+                     (mapcar #'adhoc::basket-value baskets))
+
+                   (original-statuses
+                     (mapcar #'adhoc::basket-status baskets))
+
+                   (original-dependents
+                     (mapcar #'adhoc::dependents baskets)))
+
+               (5am:signals error
+                 (setf (the x) 20))
+
+               (loop for basket in baskets
+                     for value in original-values
+                     for status in original-statuses
+                     for dependents in original-dependents
+
+                     do
+                        (5am:is
+                         (slot-boundp basket 'adhoc::value))
+
+                        (5am:is
+                         (eql value
+                              (adhoc::basket-value basket)))
+
+                        (5am:is
+                         (eq status
+                             (adhoc::basket-status basket)))
+
+                        (5am:is
+                         (eq dependents
+                             (adhoc::dependents basket))))))
+
+        (setf (adhoc::dependents c-basket)
+              original-c-dependents)))
+
+    ;; Verify recovery after removing the malformed record.
+
+    (setf (the x) 20)
+
+    (5am:is (= 160 (the c)))))
+
+(5am:test invalidation-plan-6
+    ()
+
+  (defobject invalidation-plan-object-6 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 2 (the a)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-6))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b))
+         (baskets (list x-basket a-basket b-basket)))
+
+    (5am:is (= 40 (the b)))
+
+    (let ((original-b-dependents
+            (adhoc::dependents b-basket)))
+
+      (unwind-protect
+
+           (progn
+
+             (push (list self 'a nil :invalid)
+                   (adhoc::dependents b-basket))
+
+             (let ((original-values
+                     (mapcar #'adhoc::basket-value baskets))
+
+                   (original-statuses
+                     (mapcar #'adhoc::basket-status baskets))
+
+                   (original-dependents
+                     (mapcar #'adhoc::dependents baskets)))
+
+               (5am:signals error
+                 (slot-makunbound self 'x))
+
+               (loop for basket in baskets
+                     for value in original-values
+                     for status in original-statuses
+                     for dependents in original-dependents
+
+                     do
+                        (5am:is
+                         (slot-boundp basket 'adhoc::value))
+
+                        (5am:is
+                         (eql value
+                              (adhoc::basket-value basket)))
+
+                        (5am:is
+                         (eq status
+                             (adhoc::basket-status basket)))
+
+                        (5am:is
+                         (eq dependents
+                             (adhoc::dependents basket))))))
+
+        (setf (adhoc::dependents b-basket)
+              original-b-dependents)))
+
+    ;; A subsequent successful operation must invalidate
+    ;; the complete dependent closure.
+
+    (slot-makunbound self 'x)
+
+    (dolist (basket baskets)
+
+      (5am:is
+       (not (slot-boundp basket 'adhoc::value)))
+
+      (5am:is
+       (null (adhoc::dependents basket))))
+
+    (5am:is (= 40 (the b)))))
+
+(5am:test invalidation-plan-7
+    ()
+
+  (defobject invalidation-plan-object-7 ()
+    :inputs
+    ((x 10)
+     (y 20))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 2 (the a)))
+     (c (* 2 (the y)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-7))
+         (x-basket (adhoc::slot-basket self 'x))
+         (y-basket (adhoc::slot-basket self 'y))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b))
+         (c-basket (adhoc::slot-basket self 'c)))
+
+    (5am:is (= 40 (the b)))
+    (5am:is (= 40 (the c)))
+
+    (let ((original-y-dependents
+            (adhoc::dependents y-basket)))
+
+      (setf (the x) 15)
+
+      (5am:is (= 15 (adhoc::basket-value x-basket)))
+
+      (5am:is
+       (eq :set (adhoc::basket-status x-basket)))
+
+      (5am:is
+       (not (slot-boundp a-basket 'adhoc::value)))
+
+      (5am:is
+       (not (slot-boundp b-basket 'adhoc::value)))
+
+      (dolist (basket (list x-basket a-basket b-basket))
+
+        (5am:is
+         (null (adhoc::dependents basket))))
+
+      ;; The independent portion of the graph survives.
+
+      (5am:is (slot-boundp c-basket 'adhoc::value))
+
+      (5am:is (= 40 (adhoc::basket-value c-basket)))
+
+      (5am:is
+       (eq original-y-dependents
+           (adhoc::dependents y-basket))))
+
+    ;; Reevaluation must establish fresh dependency records.
+
+    (5am:is (= 60 (the b)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))
+
+    (5am:is
+     (equal (list (list self 'b nil))
+            (adhoc::dependents a-basket)))))
+
+(5am:test invalidation-plan-8
+    ()
+
+  (defobject invalidation-plan-object-8 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (* 2 (the x)))
+     (b (* 3 (the x)))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-8))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:is (= 20 (the a)))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      (5am:is
+       (null
+        (adhoc::find-existing-dependent-basket
+         self 'b nil)))
+
+      (let ((original-dependents
+              (adhoc::dependents x-basket)))
+
+        (unwind-protect
+
+             (progn
+
+               (push (list self 'b nil)
+                     (adhoc::dependents x-basket))
+
+               (push (list self 'nonexistent-slot nil)
+                     (adhoc::dependents x-basket))
+
+               (let* ((augmented-dependents
+                        (adhoc::dependents x-basket))
+
+                      (plan
+                        (adhoc::collect-invalidation-plan
+                         x-basket)))
+
+                 (5am:is
+                  (equal (list (list self 'a nil))
+                         (adhoc::invalidation-plan-dependents
+                          plan)))
+
+                 (5am:is
+                  (equal (list x-basket a-basket)
+                         (adhoc::invalidation-plan-baskets
+                          plan)))
+
+                 (5am:is
+                  (eq augmented-dependents
+                      (adhoc::dependents x-basket)))
+
+                 (5am:is
+                  (null
+                   (adhoc::find-existing-dependent-basket
+                    self 'b nil)))))
+
+          (setf (adhoc::dependents x-basket)
+                original-dependents))))))
+
+(5am:test invalidation-plan-9
+    ()
+
+  (defobject invalidation-plan-child-9 ())
+
+  (defobject invalidation-plan-object-9 ()
+    :inputs
+    ((x 10))
+
+    :components
+    ((members
+      :aggregate (:size 3)
+      :type
+      (progn
+        (the x)
+        'invalidation-plan-child-9))))
+
+  (let* ((self (make-instance 'invalidation-plan-object-9))
+         (aggregate (the members))
+         (x-basket (adhoc::slot-basket self 'x))
+         (member-0 (funcall aggregate 0))
+         (member-1 (funcall aggregate 1))
+
+         (basket-0
+           (adhoc::find-existing-dependent-basket
+            aggregate 'members '(0)))
+
+         (basket-1
+           (adhoc::find-existing-dependent-basket
+            aggregate 'members '(1))))
+
+    (bt:with-recursive-lock-held
+        ((slot-value self 'adhoc::root-lock))
+
+      (let* ((original-dependents
+               (adhoc::dependents x-basket))
+
+             (plan
+               (adhoc::collect-invalidation-plan x-basket))
+
+             (dependents
+               (adhoc::invalidation-plan-dependents plan))
+
+             (baskets
+               (adhoc::invalidation-plan-baskets plan)))
+
+        (5am:is (= 2 (length dependents)))
+        (5am:is (= 3 (length baskets)))
+
+        (5am:is
+         (member (list aggregate 'members '(0))
+                 dependents
+                 :test #'equal))
+
+        (5am:is
+         (member (list aggregate 'members '(1))
+                 dependents
+                 :test #'equal))
+
+        (5am:is
+         (member basket-0 baskets :test #'eq))
+
+        (5am:is
+         (member basket-1 baskets :test #'eq))
+
+        (5am:is
+         (eq original-dependents
+             (adhoc::dependents x-basket)))
+
+        (5am:is
+         (eq member-0 (adhoc::basket-value basket-0)))
+
+        (5am:is
+         (eq member-1 (adhoc::basket-value basket-1)))
+
+        ;; Planning must not allocate the third member.
+
+        (5am:is
+         (null
+          (adhoc::find-existing-dependent-basket
+           aggregate 'members '(2))))))
+
+    (setf (the x) 20)
+
+    (5am:is
+     (not (slot-boundp basket-0 'adhoc::value)))
+
+    (5am:is
+     (not (slot-boundp basket-1 'adhoc::value)))
+
+    (5am:is
+     (null (adhoc::dependents x-basket)))
+
+    ;; The aggregate storage itself remains valid.
+
+    (5am:is
+     (slot-boundp aggregate 'adhoc::value))
+
+    (5am:is
+     (not (eq member-0 (funcall aggregate 0))))
+
+    (5am:is
+     (not (eq member-1 (funcall aggregate 1))))))
