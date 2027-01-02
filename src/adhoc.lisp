@@ -159,8 +159,6 @@
   (print-unreadable-object (thing stream :type t)
     (format stream " ~S" (slot-definition-name thing))))
 
-(defclass eager-attribute-definition-mixin () ())
-
 (defclass direct-basic-attribute-definition-mixin
     (basic-attribute-definition-mixin)
   ())
@@ -347,10 +345,6 @@
 						      optional-input-definition-mixin)
   ())
 
-(defclass eager-optional-input-definition-mixin (eager-attribute-definition-mixin
-						 optional-input-definition-mixin)
-  ())
-
 
 (defclass direct-optional-input-definition (direct-settable-slot-definition-mixin
 					    direct-input-definition-mixin
@@ -393,45 +387,7 @@
 		      (noticers slotd)))
 	    body)))
 
-(defclass direct-eager-optional-input-definition (direct-settable-slot-definition-mixin
-						  direct-input-definition-mixin
-						  direct-attribute-function-mixin
-						  eager-optional-input-definition-mixin
-						  standard-direct-slot-definition)
-  ())
 
-;; serialization
-(defmethod defining-expression ((slotd direct-eager-optional-input-definition))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(body (attribute-body slotd)))
-    (append (list slot-definition-name :eager)
-	    (when (find slot-definition-name
-			(direct-descending-attributes
-			 (slot-value slotd +slotd-class-slot-name+)))
-	      (list :descending))
-	    (when (noticers slotd)
-	      (mapcar #'(lambda (noticer)
-			  (list* :noticer (second noticer)))
-		      (noticers slotd)))
-	    body)))
-
-(defclass direct-visual-eager-optional-input-definition (visual-mixin
-							 direct-eager-optional-input-definition)
-  ())
-
-(defmethod defining-expression ((slotd direct-visual-eager-optional-input-definition))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(body (attribute-body slotd)))
-    (append (list slot-definition-name :visual :eager)
-	    (when (find slot-definition-name
-			(direct-descending-attributes
-			 (slot-value slotd +slotd-class-slot-name+)))
-	      (list :descending))
-	    (when (noticers slotd)
-	      (mapcar #'(lambda (noticer)
-			  (list* :noticer (second noticer)))
-		      (noticers slotd)))
-	    body)))
 
 (defclass effective-optional-input-definition (optional-input-definition-mixin
 					       effective-settable-slot-definition-mixin
@@ -444,16 +400,7 @@
 						      effective-optional-input-definition)
   ())
 
-(defclass effective-eager-optional-input-definition (eager-optional-input-definition-mixin
-						     effective-settable-slot-definition-mixin
-						     effective-input-definition-mixin
-						     effective-attribute-function-mixin
-						     standard-effective-slot-definition)
-  ())
 
-(defclass effective-visual-eager-optional-input-definition (visual-mixin
-							    effective-eager-optional-input-definition)
-  ())
 
 (defclass direct-defaulting-optional-input-definition (defaulting-optional-input-definition-mixin
 						       direct-settable-slot-definition-mixin
@@ -540,56 +487,27 @@
 				    (list* :descending body)
 				    body))))
 
-(defclass direct-global-matrix-attribute-definition (eager-attribute-definition-mixin
-						     direct-ordinary-attribute-definition-mixin
+(defclass direct-global-matrix-attribute-definition (direct-ordinary-attribute-definition-mixin
 						     standard-direct-slot-definition)
   ())
 
-(defclass direct-eager-ordinary-attribute-definition-mixin (eager-attribute-definition-mixin
-							    direct-ordinary-attribute-definition-mixin)
-  ())
-
-;; serialization
-(defmethod defining-expression ((slotd direct-eager-ordinary-attribute-definition-mixin))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(body (attribute-body slotd)))
-    (list* slot-definition-name :eager (if (find slot-definition-name
-						 (direct-descending-attributes
-						  (slot-value slotd +slotd-class-slot-name+)))
-					   (list* :descending body)
-					   body))))
 
 (defclass direct-ordinary-attribute-definition (direct-ordinary-attribute-definition-mixin
 						standard-direct-slot-definition)
-  ())
-
-(defclass direct-eager-ordinary-attribute-definition (direct-eager-ordinary-attribute-definition-mixin
-						      standard-direct-slot-definition)
   ())
 
 (defclass effective-ordinary-attribute-definition-mixin (effective-non-settable-slot-definition-mixin
 							 effective-attribute-function-mixin)
   ())
 
-(defclass effective-eager-ordinary-attribute-definition-mixin
-    (eager-attribute-definition-mixin
-     effective-ordinary-attribute-definition-mixin)
-  ())
-
 (defclass effective-global-matrix-attribute-definition
-    (effective-eager-ordinary-attribute-definition-mixin
+    (effective-ordinary-attribute-definition-mixin
      standard-effective-slot-definition)
   ())
 
 (defclass effective-ordinary-attribute-definition (effective-ordinary-attribute-definition-mixin
 						   standard-effective-slot-definition)
   ())
-
-(defclass effective-eager-ordinary-attribute-definition (effective-eager-ordinary-attribute-definition-mixin
-							 standard-effective-slot-definition)
-  
-  ())
-
 
 
 (defclass direct-modifiable-attribute-definition (direct-settable-slot-definition-mixin
@@ -713,16 +631,8 @@
 					     direct-basic-attribute-definition-mixin)
   ((type-expression :accessor component-type-expression)))
 
-(defclass direct-eager-component-definition-mixin (eager-attribute-definition-mixin
-						   direct-component-definition-mixin)
-  ())
-
 (defclass effective-component-definition-mixin (effective-non-settable-slot-definition-mixin
 						effective-basic-attribute-definition-mixin)
-  ())
-
-(defclass effective-eager-component-definition-mixin (eager-attribute-definition-mixin
-						      effective-component-definition-mixin)
   ())
 
 (defclass ordinary-component-definition-mixin (component-definition-mixin)
@@ -741,29 +651,9 @@
     (list* slot-definition-name :type type-expression
 	   provided-inputs)))
 
-(defclass direct-eager-ordinary-component-definition (ordinary-component-definition-mixin
-						      direct-eager-component-definition-mixin
-						      standard-direct-slot-definition)
-  ())
-
-;; serialization
-(defmethod defining-expression ((slotd direct-eager-ordinary-component-definition))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(type-expression (slot-value slotd 'type-expression))
-	(provided-inputs (slot-value slotd 'provided-inputs-source)))
-    (list* slot-definition-name :type type-expression
-	   :eager t
-	   provided-inputs)))
-
-
 (defclass effective-ordinary-component-definition (ordinary-component-definition-mixin
 						   effective-component-definition-mixin
 						   standard-effective-slot-definition)
-  ())
-
-(defclass effective-eager-ordinary-component-definition (ordinary-component-definition-mixin
-							 effective-eager-component-definition-mixin
-							 standard-effective-slot-definition)
   ())
 
 (defclass direct-array-aggregate-component-definition-mixin (array-aggregate-component-definition-mixin
@@ -781,39 +671,18 @@
 	   :aggregate (list :size size-expression)
 	   provided-inputs-expression)))
 
-(defclass direct-eager-array-aggregate-component-definition-mixin (eager-attribute-definition-mixin
-								   direct-array-aggregate-component-definition-mixin)
-  ())
 
-(defmethod defining-expression ((slotd direct-eager-array-aggregate-component-definition-mixin))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(type-expression (slot-value slotd 'type-expression))
-	(size-expression (slot-value slotd 'size-expression))
-	(provided-inputs-expression (slot-value slotd 'provided-inputs-source)))
-    (list* slot-definition-name
-	   :type type-expression
-	   :aggregate (list :size size-expression)
-	   :eager t
-	   provided-inputs-expression)))
 
 (defclass direct-table-aggregate-component-definition-mixin (table-aggregate-component-definition-mixin
 							     direct-component-definition-mixin
 							     direct-non-settable-slot-definition-mixin)
   ((indices-expression :accessor indices-expression)))
 
-(defclass direct-eager-table-aggregate-component-definition-mixin
-    (eager-attribute-definition-mixin
-     direct-table-aggregate-component-definition-mixin)
-  ())  
+  
 
 (defclass effective-array-aggregate-component-definition-mixin (array-aggregate-component-definition-mixin
 								effective-component-definition-mixin
 								effective-non-settable-slot-definition-mixin)
-  ())
-
-(defclass effective-eager-array-aggregate-component-definition-mixin
-    (eager-attribute-definition-mixin
-     effective-array-aggregate-component-definition-mixin)
   ())
 
 (defclass effective-table-aggregate-component-definition-mixin (table-aggregate-component-definition-mixin
@@ -821,21 +690,10 @@
 								effective-non-settable-slot-definition-mixin)
   ())
 
-(defclass effective-eager-table-aggregate-component-definition-mixin
-    (eager-attribute-definition-mixin
-     effective-table-aggregate-component-definition-mixin)
-  ())
-
 (defclass direct-array-aggregate-component-definition (direct-array-aggregate-component-definition-mixin
 						       standard-direct-slot-definition)
   ())
 
-(defclass direct-eager-array-aggregate-component-definition
-    (direct-eager-array-aggregate-component-definition-mixin
-     standard-direct-slot-definition)
-  ())
-
-    
 
 (defclass direct-table-aggregate-component-definition (direct-table-aggregate-component-definition-mixin
 						       standard-direct-slot-definition)
@@ -851,38 +709,15 @@
 	   :aggregate (list :indices indices-expression)
 	   provided-inputs-expression)))
 
-(defclass direct-eager-table-aggregate-component-definition
-    (direct-eager-table-aggregate-component-definition-mixin
-     standard-direct-slot-definition)
-  ())
 
-(defmethod defining-expression ((slotd direct-eager-table-aggregate-component-definition-mixin))
-  (let ((slot-definition-name (slot-definition-name slotd))
-	(type-expression (slot-value slotd 'type-expression))
-	(indices-expression (slot-value slotd 'indices-expression))
-	(provided-inputs-expression (slot-value slotd 'provided-inputs-source)))
-    (list* slot-definition-name
-	   :type type-expression
-	   :aggregate (list :indices indices-expression)
-	   :eager t
-	   provided-inputs-expression)))
 
 (defclass effective-array-aggregate-component-definition (effective-array-aggregate-component-definition-mixin
 							  standard-effective-slot-definition)
   ())
 
-(defclass effective-eager-array-aggregate-component-definition
-    (effective-eager-array-aggregate-component-definition-mixin
-     standard-effective-slot-definition)
-  ())
 
 (defclass effective-table-aggregate-component-definition (effective-table-aggregate-component-definition-mixin
 							  standard-effective-slot-definition)
-  ())
-
-(defclass effective-eager-table-aggregate-component-definition
-    (effective-eager-table-aggregate-component-definition-mixin
-     standard-effective-slot-definition)
   ())
 
 (defclass direct-maintained-slot-definition (direct-settable-slot-definition-mixin
@@ -1066,22 +901,15 @@
     (:visual-defaulting-optional-input
      (load-time-value (find-class 'direct-visual-defaulting-optional-input-definition)))
     (:defaulting-optional-input (load-time-value (find-class 'direct-defaulting-optional-input-definition)))
-    (:visual-eager-optional-input
-     (load-time-value (find-class 'direct-visual-eager-optional-input-definition)))
-    (:eager-optional-input (load-time-value (find-class 'direct-eager-optional-input-definition)))
     (:ordinary-attribute (load-time-value (find-class 'direct-ordinary-attribute-definition)))
     (:visual-modifiable-attribute
      (load-time-value (find-class 'direct-visual-modifiable-attribute-definition)))
     (:modifiable-attribute (load-time-value (find-class 'direct-modifiable-attribute-definition)))
     (:uncached-attribute (load-time-value (find-class 'direct-uncached-attribute-definition)))
     (:global-matrix-attribute (load-time-value (find-class 'direct-global-matrix-attribute-definition)))
-    (:eager-ordinary-attribute (load-time-value (find-class 'direct-eager-ordinary-attribute-definition)))
     (:ordinary-component (load-time-value (find-class 'direct-ordinary-component-definition)))
-    (:eager-ordinary-component (load-time-value (find-class 'direct-eager-ordinary-component-definition)))
     (:array-aggregate (load-time-value (find-class 'direct-array-aggregate-component-definition)))
-    (:eager-array-aggregate (load-time-value (find-class 'direct-eager-array-aggregate-component-definition)))
     (:table-aggregate (load-time-value (find-class 'direct-table-aggregate-component-definition)))
-    (:eager-table-aggregate (load-time-value (find-class 'direct-eager-table-aggregate-component-definition)))
     ;;(t (load-time-value (find-class 'direct-maintained-slot-definition)))
     (t (call-next-method))
     ))
@@ -1111,9 +939,6 @@
        (load-time-value (find-class 'effective-visual-ordinary-input-definition)))
       (direct-ordinary-input-definition (load-time-value (find-class 'effective-ordinary-input-definition)))
       (direct-parametric-slot-definition (load-time-value (find-class 'effective-parametric-slot-definition)))
-      (direct-visual-eager-optional-input-definition
-       (load-time-value (find-class 'effective-visual-eager-optional-input-definition)))
-      (direct-eager-optional-input-definition (load-time-value (find-class 'effective-eager-optional-input-definition)))
       (direct-visual-defaulting-ordinary-input-definition
        (load-time-value (find-class 'effective-visual-defaulting-ordinary-input-definition)))
       (direct-defaulting-ordinary-input-definition (load-time-value (find-class 'effective-defaulting-ordinary-input-definition)))
@@ -1124,7 +949,6 @@
        (load-time-value (find-class 'effective-visual-defaulting-optional-input-definition)))
       (direct-defaulting-optional-input-definition (load-time-value (find-class 'effective-defaulting-optional-input-definition)))
       (direct-global-matrix-attribute-definition (load-time-value (find-class 'effective-global-matrix-attribute-definition)))
-      (direct-eager-ordinary-attribute-definition (load-time-value (find-class 'effective-eager-ordinary-attribute-definition)))
       (direct-ordinary-attribute-definition (load-time-value (find-class 'effective-ordinary-attribute-definition)))
       (direct-visual-modifiable-attribute-definition
        (load-time-value (find-class 'effective-visual-modifiable-attribute-definition)))
@@ -1132,11 +956,8 @@
       (direct-uncached-attribute-definition (load-time-value (find-class 'effective-uncached-attribute-definition)))
       
       (direct-ordinary-component-definition (load-time-value (find-class 'effective-ordinary-component-definition)))
-      (direct-eager-ordinary-component-definition (load-time-value (find-class 'effective-eager-ordinary-component-definition)))
       (direct-array-aggregate-component-definition (load-time-value (find-class 'effective-array-aggregate-component-definition)))
-      (direct-eager-array-aggregate-component-definition (load-time-value (find-class 'effective-eager-array-aggregate-component-definition)))
       (direct-table-aggregate-component-definition (load-time-value (find-class 'effective-table-aggregate-component-definition)))
-      (direct-eager-table-aggregate-component-definition (load-time-value (find-class 'effective-eager-table-aggregate-component-definition)))
       ;;(direct-maintained-slot-definition (load-time-value (find-class 'effective-maintained-slot-definition)))
       (t (call-next-method)))))
 
@@ -1256,37 +1077,6 @@
 (defgeneric adhoc-scene-graph::rm-retransform-node (node)
   (:method (node) (values)))
 
-(defun initialize-eager-slots (instance)
-  ;; the ordinary-input-definitions should have already been setf'd
-  ;; by the main normal shared-initialize method
-  ;; at top-level 'defaulting' ordinary inputs and defaulting optional inputs
-  ;; behave the same as ordinary inputs and optional inputs
-  (let* ((class (class-of instance))
-	 (eslotds (class-slots class)))
-    ;; so now we need to compute the effective-eager-optional-input-definitions
-    (loop for eslotd in eslotds
-	  when (typep eslotd 'eager-optional-input-definition-mixin)
-	    do (ensure-slot-value class instance eslotd)
-	       (setq eslotds (remove eslotd eslotds)))
-    (loop for eslotd in eslotds
-	  when (typep eslotd 'effective-eager-ordinary-attribute-definition-mixin)
-	    do (ensure-slot-value class instance eslotd)
-	       (setq eslotds (remove eslotd eslotds)))
-    (loop for eslotd in eslotds
-	  when (typep eslotd 'effective-eager-component-definition-mixin)
-	    do (ensure-slot-value class instance eslotd)
-	       (setq eslotds (remove eslotd eslotds)))
-    (loop for eslotd in eslotds
-	  when (typep eslotd 'effective-eager-array-aggregate-component-definition-mixin)
-	    do (ensure-slot-value class instance eslotd)
-	       (setq eslotds (remove eslotd eslotds)))
-    (loop for eslotd in eslotds
-	  when (typep eslotd 'effective-eager-table-aggregate-component-definition-mixin)
-	    do (ensure-slot-value class instance eslotd)
-	       (setq eslotds (remove eslotd eslotds)))
-    (values)))
-	     
-
 
 (defmethod initialize-instance :before ((instance adhoc-mixin) &rest initargs
 					&key superior &allow-other-keys)
@@ -1300,7 +1090,6 @@
 (defmethod initialize-instance :around ((instance adhoc-mixin) &rest initargs)
   (declare (ignore initargs))
   (prog1 (call-next-method)
-    (initialize-eager-slots instance)
     (setf (slot-value instance 'inittest) t)))
 
 ;; slow method for looking up slotd objects on class
@@ -1364,14 +1153,6 @@
    (value :reader basket-value :initarg :value)
    (dependents :accessor dependents :initform nil))
   (:metaclass funcallable-adhoc-class))
-
-(defmethod initialize-instance :around ((instance aggregate-mixin) &rest initargs)
-  (declare (ignore initargs))
-  (prog1 (call-next-method)
-    (when (typep (component-definition instance) 'eager-attribute-definition-mixin)
-      (let ((children (send instance list-elements)))
-	(loop for child in children
-	      do (initialize-eager-slots child))))))
 
 (defmethod adhoc-scene-graph::rm-draw-node ((node aggregate-mixin))
   (let ((elements (send node list-elements)))
@@ -2291,15 +2072,7 @@
   (setf (slot-value object 'adhoc-scene-graph::retransform?) t)
   (values))
 
-(defmethod frob-this-slot (class object (slotd eager-attribute-definition-mixin))
-  (ensure-slot-value class object slotd))
 
-(defmethod frob-this-slot-2 (class object (slotd eager-attribute-definition-mixin))
-  (ensure-slot-value class object slotd)
-  nil)
-
-(defmethod frob-aggregate-member-slot ((slotd eager-attribute-definition-mixin) aggregate indices)
-  (ensure-aggregate-member aggregate indices))
 
 (defmethod frob-aggregate-member-slot (slotd aggregate indices)
   (unbind-aggregate-slot aggregate indices))
@@ -2419,20 +2192,11 @@
    #'(lambda (dep1 dep2)
        (let ((slot1 (cadr dep1))
 	     (slot2 (cadr dep2)))
-	 (if (and (typep slot1 'eager-attribute-definition-mixin)
-		  (typep slot2 'eager-attribute-definition-mixin))
-	     (if (and (typep slot1 'input-definition-mixin)
-		      (typep slot2 'input-definition-mixin))
-		 nil
-		 (when (typep slot1 'input-definition-mixin)
-		   t))
-	     (if (typep slot1 'eager-attribute-definition-mixin)
-		 t
-		 (if (and (typep slot1 'input-definition-mixin)
-			  (typep slot2 'input-definition-mixin))
-		     nil
-		     (when (typep slot1 'input-definition-mixin)
-		       t))))))))	  
+	 (if (and (typep slot1 'input-definition-mixin)
+		  (typep slot2 'input-definition-mixin))
+	     nil
+	     (when (typep slot1 'input-definition-mixin)
+	       t))))))	  
 
 (defun frob-dependents (basket &key (redraw nil))
   (let ((%recompute% (all-dependents basket)))
@@ -2560,7 +2324,6 @@
 			    (symbolp (first input-definition)))
 		       (let ((defaulting nil)
 			     (descending nil)
-			     (eager nil)
 			     (visual nil)
 			     (validator nil)
 			     (noticers ())
@@ -2569,7 +2332,6 @@
 			 (tagbody
 			  start
 			    (cond ((eq (first list) :visual) (setq visual t) (pop list) (go start))
-				  ((eq (first list) :eager) (setq eager t) (pop list) (go start))
 				  ((eq (first list) :defaulting) (setq defaulting t) (pop list) (go start))
 				  ((eq (first list) :descending) (setq descending t) (pop list) (go start))
 				  ((and (consp (first list))
@@ -2593,20 +2355,12 @@
 				(append
 				 (if (null body)
 				     (if visual
-					 (if eager
-					     (if defaulting
-						 (list :slot-class :visual-eager-defaulting-ordinary-input)
-						 (list :slot-class :visual-eager-ordinary-input))
-					     (if defaulting
-						 (list :slot-class :visual-defaulting-ordinary-input)
-						 (list :slot-class :visual-ordinary-input)))
-					 (if eager
-					     (if defaulting
-						 (list :slot-class :defaulting-eager-ordinary-input)
-						 (list :slot-class :eager-ordinary-input))
-					     (if defaulting
-						 (list :slot-class :defaulting-ordinary-input)
-						 (list :slot-class :ordinary-input))))
+					 (if defaulting
+					     (list :slot-class :visual-defaulting-ordinary-input)
+					     (list :slot-class :visual-ordinary-input))
+					 (if defaulting
+					     (list :slot-class :defaulting-ordinary-input)
+					     (list :slot-class :ordinary-input)))
 				     (list* :body `',body
 					    :function `(with-cnm-support (:input (,(first input-definition) ,class-name))
 							 (named-lambda (:input (,(first input-definition) ,class-name))
@@ -2615,20 +2369,12 @@
 							   (declare (type ,class-name self))
 							   ,@body))
 					    (if visual
-						(if eager
-						    (if defaulting
-							(list :slot-class :visual-defaulting-eager-optional-input)
-							(list :slot-class :visual-eager-optional-input))
-						    (if defaulting
-							(list :slot-class :visual-defaulting-optional-input)
-							(list :slot-class :visual-optional-input)))
-						(if eager
-						    (if defaulting
-							(list :slot-class :defaulting-eager-optional-input)
-							(list :slot-class :eager-optional-input))
-						    (if defaulting
-							(list :slot-class :defaulting-optional-input)
-							(list :slot-class :optional-input))))))
+						(if defaulting
+						    (list :slot-class :visual-defaulting-optional-input)
+						    (list :slot-class :visual-optional-input))
+						(if defaulting
+						    (list :slot-class :defaulting-optional-input)
+						    (list :slot-class :optional-input)))))
 				 (when validator
 				   (list :validator (list 'list `(named-lambda (:validator (,(first input-definition) ,class-name))
 								     (value)
@@ -2663,7 +2409,6 @@
 			     (uncached nil)
 			     (descending nil)
 			     (visual nil)
-			     (eager nil)
 			     (validator nil)
 			     (noticers ())
 			     (list (copy-list (rest attribute-definition)))
@@ -2672,7 +2417,6 @@
 			 (tagbody
 			  start
 			    (cond ((eq (first list) :visual) (setq visual t) (pop list) (go start))
-				  ((eq (first list) :eager) (setq eager t) (pop list) (go start))
 				  ((eq (first list) :modifiable) (setq modifiable t) (pop list) (go start))
 				  ((eq (first list) :uncached) (setq uncached t) (pop list) (go start))
 				  ((eq (first list) :descending) (setq descending t) (pop list) (go start))
@@ -2751,9 +2495,7 @@
 					:slot-class
 					(if (eq (first attribute-definition) 'adhoc-scene-graph::global-matrix)
 					    :global-matrix-attribute
-					    (if eager
-						:eager-ordinary-attribute
-						:ordinary-attribute))
+					    :ordinary-attribute)
 					:function `(with-cnm-support (:attribute (,(first attribute-definition) ,class-name))
 						     (named-lambda (:attribute (,(first attribute-definition) ,class-name))
 							 (self)
@@ -2771,7 +2513,6 @@
 		 (setf (gethash slot *slots-table*) t)))
      collect (let ((plist)
 		   (type-spec)
-		   (eager nil)
 		   (name)
 		   (aggregate nil)
 		   (indices nil)
@@ -2800,9 +2541,6 @@
 			  (first component-definition))
 		   (remf plist :type))
 
-	       (setq eager (getf plist :eager nil))
-	       (remf plist :eager)
-		   
 	       (push name *descending-attributes*)
 		     
 	       (if aggregate
@@ -2810,12 +2548,8 @@
 			  :name `',name
 			  (append
 			   (if size
-			       (if eager
-				   (list :slot-class :eager-array-aggregate)
-				   (list :slot-class :array-aggregate))
-			       (if eager
-				   (list :slot-class :eager-table-aggregate)
-				   (list :slot-class :table-aggregate)))
+			       (list :slot-class :array-aggregate)
+			       (list :slot-class :table-aggregate))
 			   (when hidden? (list :hidden? t))
 			   (list :type-function
 				 (let ((value-sym (gensym)))
@@ -2866,7 +2600,7 @@
 				   :indices-expression `',indices))))
 		   (list 'list
 			 :name `',name
-			 :slot-class (if eager :eager-ordinary-component :ordinary-component)
+			 :slot-class :ordinary-component
 			 :hidden? hidden?
 			 :type-function `(named-lambda (:component-input :type (,class-name (,name ?)))
 					     (self)
