@@ -39,6 +39,20 @@
        do (setq cn (intern (symbol-name (gensym)) *package*)))
     (eval `(defobject ,cn (,fwrc))) ;; first encountered class def with forward referenced class
     (eval `(defobject ,fwrc () :inputs (a)))
+    (let ((class (find-class cn)))
+      (format t "~%Finalized: ~S"
+	      (class-finalized-p class))
+      
+      (finalize-inheritance class)
+      
+      (format t "~%CPL: ~S"
+	      (mapcar #'class-name
+		      (class-precedence-list class)))
+      
+      (loop for slotd in (class-slots class)
+	    do (format t "~%~S: ~S"
+		       (slot-definition-name slotd)
+		       (class-name (class-of slotd)))))
     (eval `(let ((self (make-instance ',cn 'a 1)))
 	     (5am:is (eq (the a) 1))))))
 	 

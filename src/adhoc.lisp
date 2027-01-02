@@ -4,6 +4,10 @@
 
 (in-package :adhoc)
 
+(eval-when (:load-toplevel :execute)
+  (format t "~&ADHOC.LISP LOAD COMPLETE~%")
+  (finish-output))
+
 (eval-when (:compile-toplevel :load-toplevel :execute)
 (unless (fboundp 'gfx::scene-erase)
   (defun gfx::scene-erase (scene object)
@@ -1891,8 +1895,7 @@
     (declare (type array-aggregate aggregate))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (capture-direct-dependent instance aggregate)
-      (when (or (not (slot-boundp aggregate 'value))
-		(recompute? instance slotd nil))
+      (unless (slot-boundp aggregate 'value)
 	(with-slot-evaluation (instance (slot-definition-name slotd))
 	  (setf (slot-value aggregate 'value)
 		(make-array
@@ -2247,20 +2250,16 @@
   (ancestors-1 (slot-value adhoc-object 'superior)))
 
 
-(defun frob-dependents-1 ()
-  (loop for dependent in %recompute%
+(defun frob-dependents-1 (dependents)
+  (loop for dependent in dependents
         do
-           (destructuring-bind
-               (object slot-name indices) dependent
+           (destructuring-bind (object slot-name indices) dependent
 
              (if indices
 
                  (when (find-existing-dependent-basket object slot-name indices)
 
-                   (frob-aggregate-member-slot
-                    (component-definition object)
-                    object
-                    indices))
+                   (frob-aggregate-member-slot (component-definition object) object indices))
 
                  (when (find-existing-dependent-basket object slot-name nil)
 
@@ -2273,9 +2272,9 @@
 
   (values))
 
-(defun frob-dependents-2 (redraw)
+(defun frob-dependents-2 (dependents redraw)
 
-  (loop for dependent in %recompute%
+  (loop for dependent in dependents
 
         with graphically-invalidated = (list redraw)
         with graphically-dead = ()
@@ -2421,10 +2420,10 @@
 	  
 
 (defun frob-dependents (basket &key (redraw nil))
-  (let ((%recompute% (all-dependents basket)))
+  (let ((dependents (all-dependents basket)))
     (if redraw
-	(frob-dependents-2 redraw)
-	(frob-dependents-1))))
+	(frob-dependents-2 dependents redraw)
+	(frob-dependents-1 dependents))))
       
 
 (defmethod slot-missing ((class adhoc-class) (instance adhoc-mixin) slot-name (op (eql 'slot-value))
@@ -2439,21 +2438,21 @@
 	   (normal-lookup (provided-inputs)
 	     (let ((input-function (getf provided-inputs slot-name)))
 	       (if input-function ;; pseudo inputs
-		   (with-slot-evaluation (instance slot-name)
-		     (funcall input-function (superior instance) instance))
+		   (funcall input-function (superior instance) instance)
 		   (has-descending? (superior instance) slot-name)))))
 
     (let ((component-definition (component-definition instance)))
       (if component-definition
-	  (let* ((provided-inputs (apply #'provided-inputs component-definition (slot-value instance 'indices))))
-	    (let ((plist-function (getf provided-inputs :@)))
-	      (if plist-function
-		  (let ((plist (funcall plist-function (superior instance) instance)))
-		    (let ((result (getf plist slot-name +slot-unbound+)))
-		      (if (eq result +slot-unbound+)
-			  (normal-lookup provided-inputs)
-			  result)))
-		  (normal-lookup provided-inputs))))
+	  (with-slot-evaluation (instance slot-name)
+	    (let* ((provided-inputs (apply #'provided-inputs component-definition (slot-value instance 'indices))))
+	      (let ((plist-function (getf provided-inputs :@)))
+		(if plist-function
+		    (let ((plist (funcall plist-function (superior instance) instance)))
+		      (let ((result (getf plist slot-name +slot-unbound+)))
+			(if (eq result +slot-unbound+)
+			    (normal-lookup provided-inputs)
+			    result)))
+		    (normal-lookup provided-inputs)))))
 	  (call-next-method)))))
 
 (defun root-path2 (self)
