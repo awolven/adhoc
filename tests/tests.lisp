@@ -3495,3 +3495,703 @@
     (setf (the abort?) nil)
 
     (5am:is (= 42 (the a)))))
+
+(5am:test dependency-capture-journal-1
+    ()
+
+  (defobject journal-test-object-1 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a (+ (the x) (the x)))))
+
+  (let* ((self (make-instance 'journal-test-object-1))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:is (= 20 (the a)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))
+
+    (setf (the x) 15)
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (5am:is (= 30 (the a)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))))
+
+(5am:test dependency-capture-journal-2
+    ()
+
+  (defobject journal-test-object-2 ()
+    :inputs
+    ((x 10)
+     (y 20))
+
+    :attributes
+    ((a
+      (the x)
+      (the y)
+      (the x)
+      (error "Intentional evaluation failure."))))
+
+  (let* ((self (make-instance 'journal-test-object-2))
+         (x-basket (adhoc::slot-basket self 'x))
+         (y-basket (adhoc::slot-basket self 'y))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (dotimes (i 3)
+
+      (5am:signals simple-error
+        (the a))
+
+      (5am:is (null (adhoc::dependents x-basket)))
+      (5am:is (null (adhoc::dependents y-basket)))
+
+      (5am:is
+       (not (slot-boundp a-basket 'adhoc::value)))
+
+      (5am:is
+       (null adhoc::%dependency-capture-journals%))
+
+      (5am:is (null adhoc::%dependent%)))))
+
+(5am:test dependency-capture-journal-3
+    ()
+
+  (defobject journal-test-object-3 ()
+    :attributes
+    ((a (the b))
+     (b (the c))
+     (c (the a))))
+
+  (let* ((self (make-instance 'journal-test-object-3))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b))
+         (c-basket (adhoc::slot-basket self 'c)))
+
+    (5am:signals adhoc::circular-slot-evaluation
+      (the a))
+
+    (dolist (basket (list a-basket b-basket c-basket))
+
+      (5am:is (null (adhoc::dependents basket)))
+
+      (5am:is
+       (not (slot-boundp basket 'adhoc::value))))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))
+
+    (5am:is (null adhoc::%evaluation-stack%))))
+
+(5am:test dependency-capture-journal-4
+    ()
+
+  (defobject journal-test-object-4 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a
+      (the x)
+      (throw 'abort-evaluation :aborted))))
+
+  (let* ((self (make-instance 'journal-test-object-4))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:is
+     (eq :aborted
+         (catch 'abort-evaluation
+           (the a))))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-5
+    ()
+
+  (defobject journal-test-object-5 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a
+      (the b)
+      (error "Intentional outer evaluation failure."))
+
+     (b (* 2 (the x)))))
+
+  (let* ((self (make-instance 'journal-test-object-5))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b)))
+
+    (5am:signals simple-error
+      (the a))
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (5am:is (slot-boundp b-basket 'adhoc::value))
+
+    (5am:is (= 20 (adhoc::basket-value b-basket)))
+
+    (5am:is
+     (equal (list (list self 'b nil))
+            (adhoc::dependents x-basket)))
+
+    (5am:is (null (adhoc::dependents b-basket)))
+
+    (setf (the x) 15)
+
+    (5am:is
+     (not (slot-boundp b-basket 'adhoc::value)))
+
+    (5am:is (= 30 (the b)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-6
+    ()
+
+  (defobject journal-test-object-6 ()
+    :inputs
+    ((x 10))
+
+    :attributes
+    ((a
+      (handler-case
+          (progn
+            (the x)
+            (error "Intentional handled error."))
+        (simple-error ()
+          :fallback)))))
+
+  (let* ((self (make-instance 'journal-test-object-6))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:is (eq :fallback (the a)))
+
+    (5am:is (slot-boundp a-basket 'adhoc::value))
+
+    (5am:is
+     (eq :fallback (adhoc::basket-value a-basket)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))
+
+    (setf (the x) 15)
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (5am:is (eq :fallback (the a)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-7
+    ()
+
+  (defobject journal-test-object-7 ()
+    :inputs
+    ((x 0))
+
+    :attributes
+    ((a
+      (handler-case
+          (the b)
+        (division-by-zero ()
+          :unavailable)))
+
+     (b (/ 1 (the x)))))
+
+  (let* ((self (make-instance 'journal-test-object-7))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a))
+         (b-basket (adhoc::slot-basket self 'b)))
+
+    (5am:is (eq :unavailable (the a)))
+
+    (5am:is (slot-boundp a-basket 'adhoc::value))
+
+    (5am:is
+     (not (slot-boundp b-basket 'adhoc::value)))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents b-basket)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-8
+    ()
+
+  (defobject journal-test-object-8 ()
+    :inputs
+    ((x 10)
+     (y 20)
+     (fail? nil))
+
+    :attributes
+    ((a
+      (let ((value (the x)))
+        (when (the fail?)
+          (the y)
+          (error "Intentional reevaluation failure."))
+        value))))
+
+  (let* ((self (make-instance 'journal-test-object-8))
+         (x-basket (adhoc::slot-basket self 'x))
+         (y-basket (adhoc::slot-basket self 'y))
+         (fail-basket (adhoc::slot-basket self 'fail?))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:is (= 10 (the a)))
+
+    (let ((original-record
+            (first (adhoc::dependents x-basket))))
+
+      (5am:is (not (null original-record)))
+
+      ;; Invalidate A without removing its dependency on X.
+
+      (setf (the fail?) t)
+
+      (5am:is
+       (not (slot-boundp a-basket 'adhoc::value)))
+
+      (5am:signals simple-error
+        (the a))
+
+      ;; The existing record must survive.
+
+      (5am:is
+       (eq original-record
+           (first (adhoc::dependents x-basket))))
+
+      (5am:is
+       (= 1 (length (adhoc::dependents x-basket))))
+
+      ;; Newly introduced records must not survive.
+
+      (5am:is (null (adhoc::dependents y-basket)))
+      (5am:is (null (adhoc::dependents fail-basket))))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-9
+    ()
+
+  (defobject journal-test-object-9 ()
+    :inputs
+    ((x -10))
+
+    :attributes
+    ((a :modifiable
+        (:validator
+         (if (minusp value)
+             (error "Negative value.")
+             value))
+        (the x))))
+
+  (let* ((self (make-instance 'journal-test-object-9))
+         (x-basket (adhoc::slot-basket self 'x))
+         (a-basket (adhoc::slot-basket self 'a)))
+
+    (5am:signals simple-error
+      (the a))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (setf (the x) 10)
+
+    (5am:is (= 10 (the a)))
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-10
+    ()
+
+  (defobject journal-test-child-10 ())
+
+  (defobject journal-test-object-10 ()
+    :inputs
+    ((child-type 42))
+
+    :components
+    ((child :type (the child-type))))
+
+  (let* ((self (make-instance 'journal-test-object-10))
+         (type-basket (adhoc::slot-basket self 'child-type))
+         (child-basket (adhoc::slot-basket self 'child)))
+
+    (5am:signals error
+      (the child))
+
+    (5am:is (null (adhoc::dependents type-basket)))
+
+    (5am:is
+     (not (slot-boundp child-basket 'adhoc::value)))
+
+    (setf (the child-type) 'journal-test-child-10)
+
+    (5am:is
+     (typep (the child) 'journal-test-child-10))
+
+    (5am:is
+     (equal (list (list self 'child nil))
+            (adhoc::dependents type-basket)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-11
+    ()
+
+  (defobject journal-test-child-11 ())
+
+  (defobject journal-test-object-11 ()
+    :inputs
+    ((member-count -1))
+
+    :components
+    ((members :type 'journal-test-child-11
+              :aggregate (:size (the member-count)))))
+
+  (let* ((self (make-instance 'journal-test-object-11))
+         (count-basket
+           (adhoc::slot-basket self 'member-count))
+         (aggregate
+           (adhoc::slot-basket self 'members)))
+
+    (5am:signals error
+      (the members))
+
+    (5am:is (null (adhoc::dependents count-basket)))
+
+    (5am:is
+     (not (slot-boundp aggregate 'adhoc::value)))
+
+    (setf (the member-count) 3)
+
+    (5am:is (eq aggregate (the members)))
+
+    (5am:is
+     (= 3
+        (length (adhoc::basket-value aggregate))))
+
+    (5am:is
+     (equal (list (list self 'members nil))
+            (adhoc::dependents count-basket)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-12
+    ()
+
+  (defobject journal-test-child-12 ()
+    :inputs
+    ((a 0)))
+
+  (defobject journal-test-object-12 ()
+    :inputs
+    ((x 10)
+     (y 20))
+
+    :components
+    ((child :type 'journal-test-child-12
+
+            :@ (progn
+                 (the x)
+                 nil)
+
+            a (progn
+                (the y)
+                (error "Intentional input failure.")))))
+
+  (let* ((self (make-instance 'journal-test-object-12))
+         (child (the child))
+         (x-basket (adhoc::slot-basket self 'x))
+         (y-basket (adhoc::slot-basket self 'y))
+         (a-basket (adhoc::slot-basket child 'a)))
+
+    (5am:signals simple-error
+      (send child a))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+    (5am:is (null (adhoc::dependents y-basket)))
+
+    (5am:is
+     (not (slot-boundp a-basket 'adhoc::value)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-13
+    ()
+
+  (defobject journal-test-child-13 ()
+    :attributes
+    ((x 10)))
+
+  (defobject journal-test-object-13 ()
+    :components
+    ((child :type 'journal-test-child-13))
+
+    :attributes
+    ((a
+      (the child x)
+      (error "Intentional class dependency failure."))))
+
+  (let* ((self (make-instance 'journal-test-object-13))
+         (child (the child))
+         (class (class-of child))
+         (child-basket (adhoc::slot-basket self 'child))
+         (x-basket (adhoc::slot-basket child 'x)))
+
+    (5am:signals simple-error
+      (the a))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+    (5am:is (null (adhoc::dependents child-basket)))
+
+    ;; The nested evaluation of X succeeded.
+
+    (5am:is (slot-boundp x-basket 'adhoc::value))
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      ;; The object key itself must have been removed.
+
+      (5am:is
+       (not
+        (nth-value
+         1
+         (gethash self
+                  (adhoc::class-dependents class))))))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-14
+    ()
+
+  (defobject journal-test-child-14 ()
+    :attributes
+    ((x 10)))
+
+  (defobject journal-test-object-14 ()
+    :components
+    ((child :type 'journal-test-child-14))
+
+    :attributes
+    ((a
+      (the child x)
+      (the b)
+      (error "Intentional outer evaluation failure."))
+
+     (b (* 2 (the child x)))))
+
+  (let* ((self (make-instance 'journal-test-object-14))
+         (child (the child))
+         (class (class-of child))
+         (x-basket (adhoc::slot-basket child 'x))
+         (b-basket (adhoc::slot-basket self 'b)))
+
+    (5am:signals simple-error
+      (the a))
+
+    (5am:is (= 20 (adhoc::basket-value b-basket)))
+
+    (5am:is
+     (equal (list (list self 'b nil))
+            (adhoc::dependents x-basket)))
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock class))
+
+      (5am:is
+       (equal '((b nil))
+              (gethash self
+                       (adhoc::class-dependents class)))))
+
+    ;; Verify that the surviving class dependency works.
+
+    (defobject journal-test-child-14 ()
+      :attributes
+      ((x 15)))
+
+    (5am:is
+     (not (slot-boundp b-basket 'adhoc::value)))
+
+    (5am:is (= 30 (the b)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-15
+    ()
+
+  (defobject journal-test-object-15 ()
+    :inputs
+    ((x 10)
+     (fail? t))
+
+    :attributes
+    ((a
+      (let ((value (the b)))
+        (when (the fail?)
+          (error "Intentional evaluation failure."))
+        value))
+
+     (b :uncached (* 2 (the x)))))
+
+  (let* ((self (make-instance 'journal-test-object-15))
+         (x-basket (adhoc::slot-basket self 'x)))
+
+    (5am:signals simple-error
+      (the a))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+
+    (setf (the fail?) nil)
+
+    (5am:is (= 20 (the a)))
+
+    ;; X depends neither on the uncached attribute's
+    ;; identity nor on its evaluation stack entry.
+
+    (5am:is
+     (equal (list (list self 'a nil))
+            (adhoc::dependents x-basket)))
+
+    (setf (the x) 15)
+
+    (5am:is (= 30 (the a)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-16
+    ()
+
+  (defobject journal-test-child-16 ())
+
+  (defobject journal-test-object-16 ()
+    :inputs
+    ((x 10))
+
+    :components
+    ((members :aggregate (:size 2)
+              :type
+              (progn
+                (the x)
+                (if (zerop (first indices))
+                    'journal-test-child-16
+                    42)))))
+
+  (let* ((self (make-instance 'journal-test-object-16))
+         (aggregate (the members))
+         (x-basket (adhoc::slot-basket self 'x))
+         (member-0 (funcall aggregate 0)))
+
+    (5am:is (typep member-0 'journal-test-child-16))
+
+    (5am:signals error
+      (funcall aggregate 1))
+
+    (5am:is
+     (equal (list (list aggregate 'members '(0)))
+            (adhoc::dependents x-basket)))
+
+    (5am:is (eq member-0 (funcall aggregate 0)))
+
+    (5am:is
+     (not
+      (slot-boundp
+       (adhoc::find-existing-dependent-basket
+        aggregate 'members '(1))
+       'adhoc::value)))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
+
+(5am:test dependency-capture-journal-17
+    ()
+
+  (defobject journal-test-child-17 ())
+
+  (defobject journal-test-object-17 ()
+    :inputs
+    ((x 10))
+
+    :components
+    ((members :type 'journal-test-child-17
+              :aggregate
+              (:indices
+               (progn
+                 (the x)
+                 (error "Intentional indices failure."))))))
+
+  (let* ((self (make-instance 'journal-test-object-17))
+         (aggregate (the members))
+         (x-basket (adhoc::slot-basket self 'x))
+         (indices-basket
+           (adhoc::slot-basket aggregate 'indices)))
+
+    (5am:signals simple-error
+      (send aggregate indices))
+
+    (5am:is (null (adhoc::dependents x-basket)))
+
+    (5am:is
+     (not (slot-boundp indices-basket 'adhoc::value)))
+
+    (bt:with-lock-held
+        ((adhoc::class-dependents-lock (class-of self)))
+
+      (5am:is
+       (not
+        (nth-value
+         1
+         (gethash
+          aggregate
+          (adhoc::class-dependents (class-of self)))))))
+
+    (5am:is
+     (null adhoc::%dependency-capture-journals%))))
