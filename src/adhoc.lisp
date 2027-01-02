@@ -1552,7 +1552,7 @@
 
 (defmethod (setf slot-value-using-class) (value (class adhoc-class) instance
 					  (slotd effective-settable-slot-definition-mixin))
-  (let ((basket (slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     
     (let ((new-value (funcall (validator slotd) value)))
@@ -1573,7 +1573,7 @@
 					  (instance adhoc-scene-graph::node-mixin)
 					  (slotd visual-mixin))
   
-  (let ((basket (slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (declare (type basket basket))
     
     (let ((new-value (funcall (validator slotd) value)))
@@ -1596,7 +1596,7 @@
   (error "slot ~S of type ~S is read only" (slot-definition-name slotd) (class-name (class-of slotd))))
 
 (defmethod slot-makunbound-using-class ((class adhoc-class) instance (slotd effective-basic-attribute-definition-mixin))
-  (let ((basket (slot-basket instance slotd)))
+  (let ((basket (ensure-slot-basket instance slotd)))
     (bt:with-recursive-lock-held ((slot-value instance 'root-lock))
       (slot-makunbound basket 'value)
       (frob-dependents basket))
@@ -2125,33 +2125,33 @@
 
 
 (defmethod frob-this-slot (class object (slotd aggregate-component-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     (slot-makunbound basket 'value)
     nil))
 
 (defmethod frob-this-slot-2 (class object (slotd aggregate-component-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     (slot-makunbound basket 'value)
     nil))
 
 (defmethod frob-this-slot (class object (slotd component-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     (slot-makunbound basket 'value)))
 
 (defmethod frob-this-slot-2 (class object (slotd component-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     (prog1 (when (slot-boundp basket 'value)
 	     (slot-value basket 'value))
       (slot-makunbound basket 'value))))
 
 (defmethod frob-this-slot (class object (slotd basic-attribute-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     ;; think: maybe we should remove basket dependents here
     (unless (eq (basket-status basket) :set)
       (slot-makunbound basket 'value))))
 
 (defmethod frob-this-slot-2 (class object (slotd basic-attribute-definition-mixin))
-  (let ((basket (slot-basket object slotd)))
+  (let ((basket (ensure-slot-basket object slotd)))
     (unless (eq (basket-status basket) :set)
       (prog1 (when (slot-boundp basket 'value)
 	       (let ((v (slot-value basket 'value)))
@@ -2992,18 +2992,17 @@
 			       (funcallable-standard-instance-access object location)
 			       (standard-instance-access-compat	object location))))
 
-		     (when (and
-			    (or (typep maybe-basket 'basket)
-				(typep maybe-basket 'aggregate-mixin))
-			    (slot-boundp maybe-basket 'value))
+		     (when (and (or (typep maybe-basket 'basket)
+				    (typep maybe-basket 'aggregate-mixin))
+				(slot-boundp maybe-basket 'value))
 
 		       ;; Preserve explicitly set values.
 
-		       (unless
-			   (and
-			    (typep maybe-basket 'basket)
-			    (typep slotd 'settable-slot-definition-mixin)
-			    (eq :set (basket-status maybe-basket)))
+		       (unless (and (typep maybe-basket 'basket)
+				    (locally
+					(declare (notinline typep))
+				      (typep slotd 'settable-slot-definition-mixin))
+				    (eq :set (basket-status maybe-basket)))
 
 			 (if (typep (class-of object) 'funcallable-standard-class)
 
@@ -3124,7 +3123,9 @@
 			      ;; Preserve explicitly set settable slots,
 			      ;; but process their dependents.
 
-			      (unless (and (typep slotd 'settable-slot-definition-mixin)
+			      (unless (and (locally
+					       (declare (notinline typep))
+					     (typep slotd 'settable-slot-definition-mixin))
 					   (eq :set (basket-status maybe-basket)))
 				
 				(setf (svref slotv i) +slot-unbound+))
