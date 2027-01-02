@@ -988,11 +988,10 @@
     (let ((components ())
 	  (hidden ()))
 
-      (clrhash (slot-locations class))
-      
       (loop for eslotd in (class-slots class)
+	    with locs = (make-hash-table)
 	    do
-	       (setf (gethash (slot-definition-name eslotd) (slot-locations class))
+	       (setf (gethash (slot-definition-name eslotd) locs)
 		     (slot-definition-location eslotd))
 
 	   (when (typep eslotd 'effective-component-definition-mixin)
@@ -1000,8 +999,9 @@
 		 (push eslotd hidden)
 		 (push eslotd components)))
 	   
-	 finally (setf (component-eslotds class) (nreverse components)
-		       (hidden-component-eslotds class) (nreverse hidden))))
+	    finally (setf (slot-locations class) locs
+			  (component-eslotds class) (nreverse components)
+			  (hidden-component-eslotds class) (nreverse hidden))))
     (values)))
     
 
